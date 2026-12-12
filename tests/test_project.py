@@ -1,4 +1,6 @@
 import json
+import os
+import stat
 
 import pytest
 
@@ -124,3 +126,68 @@ def test_two_handles_stay_in_sync_via_disk(root):
     t = p.create_task("a", [])
     t.mark_as_done()
     assert create_or_get_project("P").tasks[0].state == "Done"
+
+
+def test_two_handles_do_not_overwrite_each_other(root):
+    p1 = create_or_get_project("P")
+    p2 = create_or_get_project("P")
+    p1.create_task("from p1", [])
+    t = p2.create_task("from p2", [0])
+    assert t.index == 1
+    assert [t["name"] for t in read_json(root)["tasks"]] == ["from p1", "from p2"]
+    assert (root / "P" / "tasks" / "task_0.md").read_text() == "from p1"
+    p2.create_specification("spec")
+    assert p1.spec_state == "Draft" and p1.specification == "spec"
+    assert p1 == p2 and p1.tasks == p2.tasks
+
+
+def test_content_round_trips_newlines_and_unicode():
+    p = create_or_get_project("P")
+    text = "é\r\nline\rend\n"
+    assert p.create_task(text, []).content == text
+    p.create_specification(text)
+    assert p.specification == text
+
+
+def test_files_respect_umask(root):
+    p = create_or_get_project("P")
+    p.create_task("a", [])
+    old = os.umask(0o022)
+    os.umask(old)
+    expected = 0o666 & ~old
+    for f in ("project.json", "tasks/task_0.md"):
+        assert stat.S_IMODE((root / "P" / f).stat().st_mode) == expected
+    assert sorted(x.name for x in (root / "P").iterdir()) == ["project.json", "tasks"]
+
+
+def test_non_integer_dependency_on_disk_rejected(root):
+    p = create_or_get_project("P")
+    p.create_task("a", [])
+    p.create_task("b", [0])
+    data = read_json(root)
+    data["tasks"][1]["depends_on"] = [0.0]
+    (root / "P" / "project.json").write_text(json.dumps(data))
+    with pytest.raises(InvalidProjectError):
+        create_or_get_project("P")
+
+
+def test_approve_when_spec_file_exists_but_state_lags(root):
+    p = create_or_get_project("P")
+    (root / "P" / "spec.md").write_text("s")
+    p.approve_specification()
+    assert p.spec_state == "Approved"
+
+
+def test_leftover_spec_is_draft_on_creation(root):
+    (root / "P").mkdir()
+    (root / "P" / "spec.md").write_text("s")
+    assert create_or_get_project("P").spec_state == "Draft"
+
+
+def test_non_string_content_rejected(root):
+    p = create_or_get_project("P")
+    with pytest.raises(TypeError):
+        p.create_task(b"x", [])
+    with pytest.raises(TypeError):
+        p.create_specification(None)
+    assert p.tasks == [] and p.specification is None

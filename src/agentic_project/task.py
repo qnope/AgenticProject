@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .errors import TaskDoneError
+from .storage import read_text
 
 if TYPE_CHECKING:
     from .project import Project
@@ -18,7 +19,7 @@ class Task:
         self._index = index
 
     def _data(self) -> dict:
-        return self._project._data["tasks"][self._index]
+        return self._project._read()["tasks"][self._index]
 
     @property
     def index(self) -> int:
@@ -42,7 +43,7 @@ class Task:
 
     @property
     def content(self) -> str:
-        return self._project._task_path(self._index).read_text("utf-8")
+        return read_text(self._project._task_path(self._index))
 
     def change_state(self, state: str) -> None:
         if not isinstance(state, str):
@@ -59,12 +60,13 @@ class Task:
     def __eq__(self, other: object) -> bool:
         return (
             isinstance(other, Task)
-            and other._project is self._project
+            and other._project == self._project
             and other._index == self._index
         )
 
     def __hash__(self) -> int:
-        return hash((id(self._project), self._index))
+        return hash((self._project, self._index))
 
     def __repr__(self) -> str:
-        return f"Task({self._index}, {self.name!r}, state={self.state!r})"
+        t = self._data()
+        return f"Task({self._index}, {t['name']!r}, state={t['state']!r})"
