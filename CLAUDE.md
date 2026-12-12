@@ -33,6 +33,10 @@ Each task has:
 | `state`      | string \| `Done`              | A string state is any non-`Done` state; `Done` is terminal |
 | `depends_on` | array of integers             | Indexes of tasks this task depends on (dependency graph) |
 
+### Dependency constraints
+
+The dependency graph must be acyclic: there must be no loop in task dependencies (a task cannot depend on itself, directly or transitively). Creating a task that would introduce a cycle must raise an exception.
+
 ### Task availability
 
 A task is **available** when it is not `Done` and every index in its `depends_on` refers to a task whose state is `Done`.
@@ -44,8 +48,9 @@ Use properties wherever possible so client code stays Pythonic.
 | Call | Behavior |
 |------|----------|
 | `create_or_get_project(name) -> Project` | Create the project, or return the existing one |
-| `project.create_specification(content: str)` | Create `spec.md`. If it already exists, leave it unchanged |
+| `project.create_specification(content: str)` | Create `spec.md`. If it already exists, throw an exception |
 | `project.specification` | Spec content as `str`, or `None` if no spec exists |
+| `project.approve_specification()` | Set `spec_state` to `Approved`. Raises `ValueError` if no spec exists |
 | `project.create_task(content: str, depends_on: list[int])` | Create the next task, depending on the given indexes |
 | `project.tasks` | All tasks |
 | `project.available_tasks` | All available tasks (see above) |
