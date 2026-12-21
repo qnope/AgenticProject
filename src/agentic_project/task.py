@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .errors import TaskDoneError
+from .locking import locked
 from .storage import read_text
 
 if TYPE_CHECKING:
@@ -45,6 +46,7 @@ class Task:
     def content(self) -> str:
         return read_text(self._project._task_path(self._index))
 
+    @locked
     def change_state(self, state: str) -> None:
         if not isinstance(state, str):
             raise TypeError("state must be a string")

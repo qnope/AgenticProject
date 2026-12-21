@@ -79,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return EXIT_USAGE
     try:
-        return args.run(project, args)
+        with project.lock():  # one consistent view of the project
+            return args.run(project, args)
     except DocumentFormatError as e:
         print(e, file=sys.stderr)
         return EXIT_ERRORS

@@ -17,6 +17,7 @@ from .layout import (
     TECHNICAL_PREFIX,
     markdown_name,
 )
+from .locking import locked
 from .snapshot import ParsedFile, Snapshot, parse_file, require_valid
 from .storage import write_atomic
 
@@ -32,6 +33,7 @@ class UserStory:
         self._id = identifier
 
     # -- reading -----------------------------------------------------------
+    @locked
     def _parsed(self) -> ParsedFile:
         root = self._project.path
         named = [p for p in (root / BACKLOG_DIR).rglob(f"{self._id}.md") if p.is_file()]
@@ -58,6 +60,7 @@ class UserStory:
         return self._parsed().path
 
     @property
+    @locked
     def domain(self) -> str:
         """Known from the identifier's prefix, so that it survives archiving."""
         prefix = prefix_of(self._id)
@@ -122,11 +125,13 @@ class UserStory:
     def _archive_dir(self) -> Path:
         return self._project.path / BACKLOG_DIR / ARCHIVE_DIR
 
+    @locked
     def context(self) -> str:
         """Markdown for the developer agent: story, functional and technical documents."""
         return story_context(self._parsed(), Snapshot(self._project.path))
 
     # -- life cycle ----------------------------------------------------------
+    @locked
     def start(self) -> None:
         """todo -> in_progress, recording the version of the rules being implemented."""
         parsed = self._require(TODO, "start")
@@ -141,6 +146,7 @@ class UserStory:
         rules = {rule: snapshot.rules[rule].fingerprint for rule in covers}
         self._write(parsed, status=IN_PROGRESS, started_rules=rules)
 
+    @locked
     def fail(self, reason: str) -> None:
         """in_progress -> failed."""
         if not isinstance(reason, str):
@@ -148,10 +154,12 @@ class UserStory:
         parsed = self._require(IN_PROGRESS, "fail")
         self._write(parsed, status=FAILED, last_failure=reason, started_rules=None)
 
+    @locked
     def reset(self) -> None:
         """failed -> todo."""
         self._write(self._require(FAILED, "reset"), status=TODO)
 
+    @locked
     def mark_as_done(self) -> None:
         """in_progress -> done, for good. Refused if a rule has changed since `start()`."""
         parsed = self._require(IN_PROGRESS, "finish")
@@ -168,6 +176,7 @@ class UserStory:
             )
         self._write(parsed, status=DONE, last_failure=None)
 
+    @locked
     def archive(self) -> None:
         """Move the file of a done story to the archive, without changing its content."""
         parsed = self._require(DONE, "archive")

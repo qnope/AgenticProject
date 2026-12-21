@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from . import documents, stories
@@ -18,6 +19,7 @@ from .errors import (
 from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
 from .identifiers import next_identifier
 from .items import Need, Rule
+from .locking import locked, project_lock
 from .matrix import build_matrix, impact, write_matrix
 from .problems import CheckProblem
 from .snapshot import Snapshot, require_valid
@@ -44,6 +46,10 @@ class Project:
     The handle holds no state of its own: every read goes to `project.json`
     (validated each time) and every change is a read-modify-write of it, so
     several handles on the same project always agree with the disk.
+
+    Each call holds the project's lock while it reads several files or writes,
+    so threads and processes can share a project. Use `lock()` to make several
+    calls as one.
     """
 
     def __init__(self, path: Path) -> None:
@@ -65,6 +71,14 @@ class Project:
     def _task_path(self, index: int) -> Path:
         return self._path / "tasks" / f"task_{index}.md"
 
+    def lock(self) -> AbstractContextManager[None]:
+        """Keep other threads and processes out during a `with` block.
+
+        Needed when a write relies on an earlier read, such as next_id() then
+        write_prd(). The same thread may enter it again.
+        """
+        return project_lock(self._path)
+
     # -- persistence -------------------------------------------------------
     def _read(self) -> dict:
         try:
@@ -78,6 +92,7 @@ class Project:
         validate(data)
         write_atomic(self._json_path, json.dumps(data, indent=2) + "\n")
 
+    @locked
     def _update_task(self, index: int, state: str) -> None:
         data = self._read()
         data["tasks"][index]["state"] = state
@@ -99,6 +114,7 @@ class Project:
         except FileNotFoundError:
             return None
 
+    @locked
     def create_specification(self, content: str) -> None:
         if not isinstance(content, str):
             raise TypeError("content must be a string")
@@ -110,6 +126,7 @@ class Project:
         write_atomic(self._spec_path, content)
         self._save(data)
 
+    @locked
     def approve_specification(self) -> None:
         # Check the file rather than spec_state, which may lag behind it
         # after an interrupted create_specification().
@@ -119,6 +136,7 @@ class Project:
         data["spec_state"] = SPEC_APPROVED
         self._save(data)
 
+    @locked
     def create_task(
         self, content: str, depends_on: list[int] | None = None, name: str | None = None
     ) -> Task:
@@ -165,6 +183,7 @@ class Project:
     def prd(self) -> Document | None:
         return next(iter(documents.list_documents(self, PRD)), None)
 
+    @locked
     def write_prd(self, body: str) -> Document:
         """Create or rewrite the PRD, which becomes a draft."""
         return documents.write_prd(self, body)
@@ -173,6 +192,7 @@ class Project:
     def functional_docs(self) -> list[FunctionalDocument]:
         return documents.list_documents(self, FUNCTIONAL)
 
+    @locked
     def write_functional_doc(
         self, domain: str, prefix: str, body: str, name: str | None = None
     ) -> FunctionalDocument:
@@ -187,11 +207,13 @@ class Project:
     def technical_docs(self) -> list[Document]:
         return documents.list_documents(self, TECHNICAL)
 
+    @locked
     def write_technical_doc(self, name: str, body: str) -> Document:
         """Create or rewrite a technical document, which becomes a draft."""
         return documents.write_technical_doc(self, name, body)
 
     @property
+    @locked
     def needs(self) -> list[Need]:
         """All needs, obsolete ones included. Raises if the PRD is malformed."""
         prd = Snapshot(self._path).prd
@@ -199,30 +221,36 @@ class Project:
         return prd.items if prd else []
 
     @property
+    @locked
     def rules(self) -> list[Rule]:
         """All rules, obsolete ones included. Raises if a functional document is malformed."""
         files = Snapshot(self._path).functional
         require_valid(files)
         return [rule for parsed in files for rule in parsed.items]
 
+    @locked
     def next_id(self, prefix: str) -> str:
         """The next identifier for "PRD", a domain prefix ("PROP") or its stories ("PROP-S")."""
         return next_identifier(prefix, Snapshot(self._path).used_ids)
 
     # -- document chain: user stories ----------------------------------------
     @property
+    @locked
     def stories(self) -> list[UserStory]:
         """All stories, archived ones included. Raises if a story file is malformed."""
         return stories.list_stories(self)
 
     @property
+    @locked
     def available_stories(self) -> list[UserStory]:
         """Stories to do whose dependencies are all done."""
         return stories.list_available_stories(self)
 
+    @locked
     def story(self, identifier: str) -> UserStory:
         return stories.get_story(self, identifier)
 
+    @locked
     def create_story(
         self,
         domain: str,
@@ -245,6 +273,7 @@ class Project:
         )
 
     # -- document chain: control ---------------------------------------------
+    @locked
     def check(self, stage: str = STAGE_ALL) -> list[CheckProblem]:
         """Every problem found, errors first. Never writes anything.
 
@@ -253,14 +282,17 @@ class Project:
         """
         return check(Snapshot(self._path), stage)
 
+    @locked
     def matrix(self) -> dict:
         """Needs with their rules, rules with their stories and coverage."""
         return build_matrix(Snapshot(self._path))
 
+    @locked
     def write_matrix(self) -> dict:
         """Regenerate `matrice.json` and both indexes; returns the matrix."""
         return write_matrix(Snapshot(self._path))
 
+    @locked
     def impact(self, identifier: str) -> dict:
         """What depends on a need or a rule, directly or not.
 
@@ -306,9 +338,12 @@ def create_or_get_project(name: str) -> Project:
     if (path / "project.json").exists():
         project._read()  # validate now so a corrupt project fails here
         return project
-    # A spec.md left over without project.json (interrupted creation, manual
-    # deletion) is still a spec: don't claim it was never created.
-    spec_state = SPEC_DRAFT if project._spec_path.exists() else SPEC_NOT_CREATED
     (path / "tasks").mkdir(parents=True, exist_ok=True)
-    project._save({"name": name, "spec_state": spec_state, "tasks": []})
+    with project.lock():
+        if project._json_path.exists():  # another thread or process was faster
+            return project
+        # A spec.md left over without project.json (interrupted creation, manual
+        # deletion) is still a spec: don't claim it was never created.
+        spec_state = SPEC_DRAFT if project._spec_path.exists() else SPEC_NOT_CREATED
+        project._save({"name": name, "spec_state": spec_state, "tasks": []})
     return project
