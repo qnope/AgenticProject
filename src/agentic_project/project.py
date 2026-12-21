@@ -5,7 +5,13 @@ import json
 import os
 from pathlib import Path
 
+from . import documents
+from .documents import Document, FunctionalDocument
 from .errors import CyclicDependencyError, InvalidProjectError, SpecAlreadyExistsError
+from .headers import FUNCTIONAL, PRD, TECHNICAL
+from .identifiers import next_identifier
+from .items import Need, Rule
+from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
 from .task import DONE, Task
 
@@ -141,6 +147,56 @@ class Project:
             for i, t in enumerate(ts)
             if t["state"] != DONE and all(ts[d]["state"] == DONE for d in t["depends_on"])
         ]
+
+    # -- document chain: PRD, functional and technical documents --------------
+    # Everything below reads and writes Markdown files only, never project.json.
+    @property
+    def prd(self) -> Document | None:
+        return next(iter(documents.list_documents(self, PRD)), None)
+
+    def write_prd(self, body: str) -> Document:
+        """Create or rewrite the PRD, which becomes a draft."""
+        return documents.write_prd(self, body)
+
+    @property
+    def functional_docs(self) -> list[FunctionalDocument]:
+        return documents.list_documents(self, FUNCTIONAL)
+
+    def write_functional_doc(
+        self, domain: str, prefix: str, body: str, name: str | None = None
+    ) -> FunctionalDocument:
+        """Create or rewrite a document of `domain`, which becomes a draft.
+
+        `name` is the document's name inside the domain's folder, for a domain
+        split into several files.
+        """
+        return documents.write_functional_doc(self, domain, prefix, body, name)
+
+    @property
+    def technical_docs(self) -> list[Document]:
+        return documents.list_documents(self, TECHNICAL)
+
+    def write_technical_doc(self, name: str, body: str) -> Document:
+        """Create or rewrite a technical document, which becomes a draft."""
+        return documents.write_technical_doc(self, name, body)
+
+    @property
+    def needs(self) -> list[Need]:
+        """All needs, obsolete ones included. Raises if the PRD is malformed."""
+        prd = Snapshot(self._path).prd
+        require_valid([prd] if prd else [])
+        return prd.items if prd else []
+
+    @property
+    def rules(self) -> list[Rule]:
+        """All rules, obsolete ones included. Raises if a functional document is malformed."""
+        files = Snapshot(self._path).functional
+        require_valid(files)
+        return [rule for parsed in files for rule in parsed.items]
+
+    def next_id(self, prefix: str) -> str:
+        """The next identifier for "PRD", a domain prefix ("PROP") or its stories ("PROP-S")."""
+        return next_identifier(prefix, Snapshot(self._path).used_ids)
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Project) and other._path == self._path

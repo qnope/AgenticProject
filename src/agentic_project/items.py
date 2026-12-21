@@ -105,7 +105,7 @@ def parse_items(
     fence: tuple[str, int] | None = None
 
     def report(line: int, message: str, identifier: str | None, code: str = "malformed-item") -> None:
-        if identifier and kind_of(identifier):
+        if identifier and kind_of(identifier) == kind:
             result.broken_ids.add(identifier)
         result.problems.append(CheckProblem(ERROR, code, identifier, file, line, message))
 
