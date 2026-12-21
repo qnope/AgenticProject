@@ -23,6 +23,7 @@ from .problems import CheckProblem
 from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
 from .stories import UserStory
+from .story_creation import create_story
 from .task import DONE, Task
 
 ENV_ROOT = "AGENTIC_PROJECTS_PATH"
@@ -239,7 +240,7 @@ class Project:
         A technical story that belongs to no functional domain goes to the
         reserved domain "technique" and is numbered TECH-S01, TECH-S02...
         """
-        return stories.create_story(
+        return create_story(
             self, domain, title, body, covers, removes, depends_on, touches, kind
         )
 
