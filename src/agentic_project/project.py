@@ -7,11 +7,14 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from . import documents, stories
+from .check import STAGE_ALL, check
 from .documents import Document, FunctionalDocument
 from .errors import CyclicDependencyError, InvalidProjectError, SpecAlreadyExistsError
 from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
 from .identifiers import next_identifier
 from .items import Need, Rule
+from .matrix import build_matrix, impact, write_matrix
+from .problems import CheckProblem
 from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
 from .stories import UserStory
@@ -234,6 +237,31 @@ class Project:
         return stories.create_story(
             self, domain, title, body, covers, removes, depends_on, touches, kind
         )
+
+    # -- document chain: control ---------------------------------------------
+    def check(self, stage: str = STAGE_ALL) -> list[CheckProblem]:
+        """Every problem found, errors first. Never writes anything.
+
+        `stage` limits the control to what must already exist: "prd",
+        "functional" (PRD, functional and technical documents) or "all".
+        """
+        return check(Snapshot(self._path), stage)
+
+    def matrix(self) -> dict:
+        """Needs with their rules, rules with their stories and coverage."""
+        return build_matrix(Snapshot(self._path))
+
+    def write_matrix(self) -> dict:
+        """Regenerate `matrice.json` and both indexes; returns the matrix."""
+        return write_matrix(Snapshot(self._path))
+
+    def impact(self, identifier: str) -> dict:
+        """What depends on a need or a rule, directly or not.
+
+        Returns the `documents` citing the need, the `rules` serving it and the
+        `stories` concerned, including those that depend on these stories.
+        """
+        return impact(Snapshot(self._path), identifier)
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Project) and other._path == self._path
