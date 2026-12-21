@@ -154,16 +154,17 @@ Handles (`Document`, `UserStory`) hold no state: every access reads the disk aga
 | Call | Behavior |
 |------|----------|
 | `project.prd` | The PRD, or `None` |
-| `project.write_prd(body)` | Create or rewrite the PRD |
+| `project.write_prd(needs, *, title=None, sections=None)` | Create or rewrite the whole PRD, see Generated Markdown |
 | `project.functional_docs`, `project.technical_docs` | Documents, without the generated indexes |
-| `project.write_functional_doc(domain, prefix, body, name=None)` | Write `{domain}.md`, or `{domain}/{name}.md` when `name` is given. Without a name, a domain that is only a folder gets its `index.md` |
-| `project.write_technical_doc(name, body)` | Write `technique/{name}.md` |
+| `project.write_functional_doc(domain, prefix, rules, name=None, *, title=None, sections=None)` | Write `{domain}.md`, or `{domain}/{name}.md` when `name` is given. Without a name, a domain that is only a folder gets its `index.md` |
+| `project.write_technical_doc(name, content, *, title=None)` | Write `technique/{name}.md` |
+| `doc.update(elements) -> list[str]` | PRD and functional documents: change or add some elements, leave the rest byte for byte, return their identifiers |
 | `doc.body`, `doc.title`, `doc.status`, `doc.path` | Content and header. Functional documents also have `domain`, `prefix` and `rules` |
 | `doc.is_approved` | Whether the approval still holds; `doc.status` is only what the header says |
 | `doc.approve()` | Raises `DocumentFormatError` if the document is malformed, `UnknownIdentifierError` if it cites unknown needs |
 | `project.needs`, `project.rules` | Elements with `id`, `status`, `text`, `file`, `line`, `fingerprint`, and `sources` for rules |
 | `project.next_id(prefix)` | Next number for `"PRD"`, `"PROP"` or `"PROP-S"`, counting obsolete, archived, malformed and merely cited identifiers |
-| `project.create_story(domain, title, body, covers=(), *, removes, depends_on, touches, kind="feature")` | Number and create a story |
+| `project.create_story(domain, title, body, covers=(), *, removes, depends_on, touches, kind="feature", criteria=(), notes=None)` | Number and create a story, with its acceptance criteria and technical notes |
 | `project.stories`, `project.story(id)` | Stories, archived ones included |
 | `project.available_stories` | `todo` stories whose dependencies are all `done` |
 | `story.start()`, `.fail(reason)`, `.reset()`, `.mark_as_done()` | Life cycle. `start()` requires all dependencies to be done |
@@ -173,6 +174,44 @@ Handles (`Document`, `UserStory`) hold no state: every access reads the disk aga
 | `project.matrix()` | Needs with their rules; rules with their stories and coverage |
 | `project.write_matrix()` | Regenerate `matrice.json` and both indexes |
 | `project.impact(id)` | `documents`, `rules` and `stories` that depend on a need or a rule, directly or not |
+
+### Generated Markdown
+
+Writing functions take lists and dictionaries, and the library generates the Markdown. The order is always the insertion order.
+
+**Elements** (`needs`, `rules`, `update()`) are either:
+
+- a dictionary from identifier to element;
+- a list of new elements, which get the next free identifiers.
+
+An element is a text, or a dictionary with `text`, `status` and, for a rule, `sources`. What is not given is kept from the element that already has this identifier, wherever it is in the project; otherwise the status is `active`, and a rule without `sources` is refused. In the `write_*` functions, a key that is no identifier is a heading grouping the elements under it.
+
+**Content** (`sections`, technical documents, story `body` and `notes`) is a text written as is, a list (bullets) or a dictionary from heading to content.
+
+```python
+project.write_prd(
+    {"Propriétés": {"PRD-01": "Un joueur peut acheter une case libre."},
+     "Prison": ["Un joueur peut aller en prison."]},       # becomes PRD-02
+    sections={"Problème": "...", "Hors périmètre": ["Jeu en ligne"]},
+).approve()
+doc = project.write_functional_doc(
+    "proprietes", "PROP",
+    [{"text": "Le loyer double.", "sources": ["PRD-01"]}],  # becomes PROP-01
+)
+doc.update({"PROP-01": "Le loyer triple."})                 # keeps status and sources
+doc.approve()
+project.write_technical_doc("stack", {"Langage": "Python", "Base": ["SQLite"]}).approve()
+project.create_story("proprietes", "Payer le loyer", "En tant que joueur, je ...",
+                     covers=["PROP-01"], criteria=["Le loyer payé est triplé."])
+doc.update({"PROP-01": {"status": "obsolete"}})             # keeps text and sources
+```
+
+- `write_*` replaces the whole document: sections that are not given again are gone. Use `update()` to change a few elements.
+- A string in place of the elements or content is the complete Markdown body, written byte for byte.
+- `title` defaults to the project, domain or file name. The headings `Besoins`, `Règles métier`, `Critères d'acceptation` and `Notes techniques` are constants in `layout.py`.
+- What is generated is read back before it is written: a text that would break the document (code block left open, hidden definition) is refused.
+
+### Notes
 
 Stories use lowercase statuses: compare with `story.is_done`, not with the exported `DONE`, which is the `Done` state of tasks.
 
@@ -237,9 +276,11 @@ What a single call cannot protect:
 
   ```python
   with project.lock():
-      line = f"- **{project.next_id('PRD')}** [active]: ...\n"
-      project.write_prd(project.prd.body + line)
+      need = next(n for n in project.needs if n.id == "PRD-01")
+      project.prd.update({"PRD-01": need.text + " ..."})
   ```
+
+  Adding elements with `project.prd.update(["..."])` is a single call, numbering included, and needs no lock.
 
 - **Two workers picking the same story**: `start()` succeeds for one and raises `WorkflowError` for the others, which should pick another story.
 - **Files edited directly**, without the API, ignore the lock.
@@ -254,6 +295,7 @@ Hold `lock()` for the time of a few calls, never while an agent works, and never
 | `layout.py`, `identifiers.py`, `headers.py` | File names, identifier syntax, allowed header keys and values |
 | `front_matter.py`, `items.py`, `snapshot.py` | Reading: YAML header, needs and rules, whole project |
 | `approval.py`, `documents.py` | Fingerprints and approval, documents |
+| `markdown.py`, `elements.py`, `composition.py` | Markdown generator, needs and rules given as Python values, whole bodies |
 | `stories.py`, `story_creation.py`, `context.py` | Story life cycle, creation, text for the developer agent |
 | `matrix.py`, `check.py`, `problems.py` | Coverage, matrix and impact, control, problem objects |
 | `locking.py` | Lock between threads and processes |

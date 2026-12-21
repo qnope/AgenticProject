@@ -11,6 +11,15 @@ ARCHIVE_DIR = "archive"  # inside BACKLOG_DIR
 INDEX_FILE = "index.md"  # generated at the top of FUNCTIONAL_DIR and TECHNICAL_DIR
 MATRIX_FILE = "matrice.json"
 
+# Headings written by the generator, as in the templates of each document
+NEEDS_HEADING = "Besoins"
+RULES_HEADING = "Règles métier"
+CRITERIA_HEADING = "Critères d'acceptation"
+NOTES_HEADING = "Notes techniques"
+# Sections that come after the needs and after the rules
+AFTER_NEEDS = ("Hors périmètre", "Contraintes", "Critères de succès")
+AFTER_RULES = ("Cas d'erreur et cas limites", "Hors périmètre")
+
 # Technical stories that belong to no functional domain (project skeleton...).
 TECHNICAL_DOMAIN = TECHNICAL_DIR
 TECHNICAL_PREFIX = "TECH"

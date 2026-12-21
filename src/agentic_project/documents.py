@@ -1,16 +1,21 @@
 """PRD, functional and technical documents: handles, writing and approval."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import front_matter
 from .approval import approval_fingerprints, is_approved, require_approved_prd
+from .composition import default_title, document_body, elements_body, updated_body
+from .elements import ElementReader, Elements
 from .errors import DocumentFormatError, UnknownIdentifierError, WorkflowError
 from .headers import APPROVED, DRAFT, FUNCTIONAL, PRD, TECHNICAL, is_functional_prefix
-from .identifiers import NEED, RULE
+from .identifiers import NEED, NEED_PREFIX, RULE
 from .items import Rule, parse_items
 from .layout import (
+    AFTER_NEEDS,
+    AFTER_RULES,
     FUNCTIONAL_DIR,
     INDEX_FILE,
     PRD_FILE,
@@ -20,6 +25,7 @@ from .layout import (
     markdown_name,
 )
 from .locking import locked
+from .markdown import Content
 from .snapshot import ParsedFile, Snapshot, document_paths, parse_file, require_valid
 from .storage import write_atomic
 
@@ -102,7 +108,38 @@ class Document:
         return f"{type(self).__name__}({self._path.relative_to(self._project.path).as_posix()!r})"
 
 
-class FunctionalDocument(Document):
+class ElementsDocument(Document):
+    """A document that defines elements: the PRD, or a functional document."""
+
+    @locked
+    def update(self, elements: Elements) -> list[str]:
+        """Change or add elements, leaving the rest of the document as it is.
+
+        `elements` is what the project's `write_*` methods take, without groups.
+        Returns the identifiers concerned. The document becomes a draft.
+        """
+        parsed = self._parsed()
+        require_valid([parsed])
+        snapshot = Snapshot(self._project.path)
+        if self._kind == PRD:
+            reader = _reader(snapshot, NEED, NEED_PREFIX)
+        else:
+            require_approved_prd(snapshot, f"update {parsed.file}")
+            reader = _reader(snapshot, RULE, parsed.header["prefix"])
+        body = updated_body(parsed, reader, elements)
+        updated = [e.id for e in reader.elements]
+        own = {i.id for i in parsed.items}
+        for identifier in updated:
+            if identifier not in own and identifier in reader.existing:
+                raise ValueError(f"{identifier} is in {reader.existing[identifier].file}")
+        if updated:
+            header = {k: v for k, v in parsed.header.items() if not k.startswith("approved_")}
+            header["status"] = DRAFT
+            write_atomic(self._path, front_matter.render(header) + body)
+        return updated
+
+
+class FunctionalDocument(ElementsDocument):
     @property
     def domain(self) -> str:
         return self._header()["domain"]
@@ -127,26 +164,55 @@ def title_of(parsed: ParsedFile) -> str:
 
 
 def list_documents(project: Project, kind: str) -> list[Document]:
-    cls = FunctionalDocument if kind == FUNCTIONAL else Document
+    cls = {PRD: ElementsDocument, FUNCTIONAL: FunctionalDocument, TECHNICAL: Document}[kind]
     return [cls(project, path, kind) for path in document_paths(project.path, kind)]
 
 
-def write_prd(project: Project, body: str) -> Document:
-    front_matter.check_body(body)
+def _reader(snapshot: Snapshot, kind: str, prefix: str) -> ElementReader:
+    existing = snapshot.needs if kind == NEED else snapshot.rules
+    return ElementReader(kind, prefix, existing, snapshot.used_ids)
+
+
+def _text_only(title: str | None, sections: Mapping | None = None) -> None:
+    if title is not None or sections is not None:
+        raise ValueError("title and sections cannot be added to a text: put them in it")
+
+
+def write_prd(
+    project: Project,
+    needs: Elements | str,
+    title: str | None,
+    sections: Mapping[str, Content] | None,
+) -> ElementsDocument:
     snapshot = Snapshot(project.path)
+    if isinstance(needs, str):
+        _text_only(title, sections)
+        body = needs
+    else:
+        reader = _reader(snapshot, NEED, NEED_PREFIX)
+        title = default_title(project.path.name) if title is None else title
+        body = elements_body(reader, needs, title, {} if sections is None else sections, AFTER_NEEDS)
+    front_matter.check_body(body)
     kept = parse_items(body, NEED, PRD_FILE)
     _refuse_lost_ids(snapshot.prd, {i.id for i in kept.items} | kept.broken_ids)
     path = project.path / PRD_FILE
     write_atomic(path, front_matter.render({"status": DRAFT}) + body)
-    return Document(project, path, PRD)
+    return ElementsDocument(project, path, PRD)
 
 
-def write_technical_doc(project: Project, name: str, body: str) -> Document:
+def write_technical_doc(
+    project: Project, name: str, content: Content, title: str | None
+) -> Document:
     name = name.removesuffix(".md") if isinstance(name, str) else name
     check_name(name, "document")
     file = markdown_name(name)
     if file.casefold() == INDEX_FILE:
         raise ValueError(f"{TECHNICAL_DIR}/{INDEX_FILE} is generated")
+    if isinstance(content, str):
+        _text_only(title)
+        body = content
+    else:
+        body = document_body(default_title(name) if title is None else title, content)
     front_matter.check_body(body)
     require_approved_prd(Snapshot(project.path), "write a technical document")
     path = project.path / TECHNICAL_DIR / file
@@ -155,7 +221,13 @@ def write_technical_doc(project: Project, name: str, body: str) -> Document:
 
 
 def write_functional_doc(
-    project: Project, domain: str, prefix: str, body: str, name: str | None = None
+    project: Project,
+    domain: str,
+    prefix: str,
+    rules: Elements | str,
+    name: str | None,
+    title: str | None,
+    sections: Mapping[str, Content] | None,
 ) -> FunctionalDocument:
     check_functional_domain(domain)
     if not is_functional_prefix(prefix):
@@ -163,8 +235,15 @@ def write_functional_doc(
     if name is not None:
         name = name.removesuffix(".md") if isinstance(name, str) else name
         check_name(name, "document")
-    front_matter.check_body(body)
     snapshot = Snapshot(project.path)
+    if isinstance(rules, str):
+        _text_only(title, sections)
+        body = rules
+    else:
+        reader = _reader(snapshot, RULE, prefix)
+        title = default_title(name or domain) if title is None else title
+        body = elements_body(reader, rules, title, {} if sections is None else sections, AFTER_RULES)
+    front_matter.check_body(body)
     require_approved_prd(snapshot, "write a functional document")
 
     path = _functional_path(project.path, domain, name)
@@ -207,5 +286,6 @@ def _refuse_lost_ids(replaced: ParsedFile | None, kept: set[str]) -> None:
     if lost := sorted(replaced.ids - kept):
         raise WorkflowError(
             f"The new content of {replaced.file} drops {', '.join(lost)}: "
-            "keep abandoned elements with the status `obsolete`"
+            "keep every element, `obsolete` if it is abandoned, "
+            "or call update() to change only some of them"
         )
