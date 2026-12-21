@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 
 from . import documents, stories
 from .check import STAGE_ALL, check
-from .documents import Document, FunctionalDocument
+from .documents import Document, ElementsDocument, FunctionalDocument
+from .elements import Elements
 from .errors import (
     CyclicDependencyError,
     InvalidProjectError,
@@ -20,6 +21,7 @@ from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
 from .identifiers import next_identifier
 from .items import Need, Rule
 from .locking import locked, project_lock
+from .markdown import Content
 from .matrix import build_matrix, impact, write_matrix
 from .problems import CheckProblem
 from .snapshot import Snapshot, require_valid
@@ -180,13 +182,24 @@ class Project:
     # -- document chain: PRD, functional and technical documents --------------
     # Everything below reads and writes Markdown files only, never project.json.
     @property
-    def prd(self) -> Document | None:
+    def prd(self) -> ElementsDocument | None:
         return next(iter(documents.list_documents(self, PRD)), None)
 
     @locked
-    def write_prd(self, body: str) -> Document:
-        """Create or rewrite the PRD, which becomes a draft."""
-        return documents.write_prd(self, body)
+    def write_prd(
+        self,
+        needs: Elements | str,
+        *,
+        title: str | None = None,
+        sections: Mapping[str, Content] | None = None,
+    ) -> ElementsDocument:
+        """Create or rewrite the whole PRD, which becomes a draft.
+
+        `needs` is a dictionary from identifier to text, or a list of texts to
+        number. `sections` maps the other headings to their content. A string
+        is taken as the complete Markdown body instead.
+        """
+        return documents.write_prd(self, needs, title, sections)
 
     @property
     def functional_docs(self) -> list[FunctionalDocument]:
@@ -194,23 +207,37 @@ class Project:
 
     @locked
     def write_functional_doc(
-        self, domain: str, prefix: str, body: str, name: str | None = None
+        self,
+        domain: str,
+        prefix: str,
+        rules: Elements | str,
+        name: str | None = None,
+        *,
+        title: str | None = None,
+        sections: Mapping[str, Content] | None = None,
     ) -> FunctionalDocument:
-        """Create or rewrite a document of `domain`, which becomes a draft.
+        """Create or rewrite a whole document of `domain`, which becomes a draft.
 
-        `name` is the document's name inside the domain's folder, for a domain
-        split into several files.
+        `rules` is like the needs of write_prd(), but a new rule is a dictionary
+        with its `text` and its `sources`. `name` is the document's name inside
+        the domain's folder, for a domain split into several files.
         """
-        return documents.write_functional_doc(self, domain, prefix, body, name)
+        return documents.write_functional_doc(self, domain, prefix, rules, name, title, sections)
 
     @property
     def technical_docs(self) -> list[Document]:
         return documents.list_documents(self, TECHNICAL)
 
     @locked
-    def write_technical_doc(self, name: str, body: str) -> Document:
-        """Create or rewrite a technical document, which becomes a draft."""
-        return documents.write_technical_doc(self, name, body)
+    def write_technical_doc(
+        self, name: str, content: Content, *, title: str | None = None
+    ) -> Document:
+        """Create or rewrite a technical document, which becomes a draft.
+
+        `content` is a dictionary from heading to content, a list of texts, or
+        the complete Markdown body as a string.
+        """
+        return documents.write_technical_doc(self, name, content, title)
 
     @property
     @locked
@@ -255,21 +282,27 @@ class Project:
         self,
         domain: str,
         title: str,
-        body: str,
+        body: Content,
         covers: Iterable[str] = (),
         *,
         removes: Iterable[str] = (),
         depends_on: Iterable[str] = (),
         touches: Iterable[str] = (),
         kind: str = FEATURE_STORY,
+        criteria: Sequence[str] = (),
+        notes: Content | None = None,
     ) -> UserStory:
         """Create the next story of `domain`.
+
+        `body` is the story itself, `criteria` the list of acceptance criteria
+        and `notes` the technical notes.
 
         A technical story that belongs to no functional domain goes to the
         reserved domain "technique" and is numbered TECH-S01, TECH-S02...
         """
         return create_story(
-            self, domain, title, body, covers, removes, depends_on, touches, kind
+            self, domain, title, body, covers, removes, depends_on, touches, kind,
+            criteria, notes,
         )
 
     # -- document chain: control ---------------------------------------------

@@ -1,15 +1,17 @@
 """Creation of user stories, once the documents they rely on are approved."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from . import front_matter
 from .approval import require_approved
+from .composition import story_body
 from .errors import UnknownIdentifierError, WorkflowError
 from .headers import BACKLOG, FEATURE_STORY, TECHNICAL_STORY, TODO, header_faults
 from .identifiers import next_identifier
 from .layout import BACKLOG_DIR, TECHNICAL_DOMAIN, TECHNICAL_PREFIX, markdown_name
+from .markdown import Content
 from .snapshot import Snapshot, require_valid
 from .storage import write_atomic
 from .stories import UserStory, check_rules, story_files
@@ -22,12 +24,14 @@ def create_story(
     project: Project,
     domain: str,
     title: str,
-    body: str,
+    body: Content,
     covers: Iterable[str],
     removes: Iterable[str],
     depends_on: Iterable[str],
     touches: Iterable[str],
     kind: str,
+    criteria: Sequence[str],
+    notes: Content | None,
 ) -> UserStory:
     links = {
         "covers": _unique(covers, "covers"),
@@ -35,6 +39,7 @@ def create_story(
         "depends_on": _unique(depends_on, "depends_on"),
         "touches": [markdown_name(t) for t in _unique(touches, "touches")],
     }
+    body = story_body(body, criteria, notes)
     front_matter.check_body(body)
     if kind not in (FEATURE_STORY, TECHNICAL_STORY):
         raise ValueError(f"Invalid story kind: {kind!r}")

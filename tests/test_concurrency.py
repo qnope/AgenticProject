@@ -110,6 +110,14 @@ def test_lock_groups_several_calls():
     assert len(p.needs) == 3 * WORKERS and p.check("prd") == []
 
 
+def test_needs_added_by_threads_are_all_kept():
+    p = create_or_get_project("P")
+    p.write_prd([])
+    added = together(*[lambda n=n: p.prd.update([f"a{n}", f"b{n}"]) for n in range(WORKERS)])
+    assert sorted(i for ids in added for i in ids) == [n.id for n in p.needs]
+    assert len(p.needs) == 2 * WORKERS
+
+
 def test_lock_is_released_after_an_error_and_can_be_nested():
     p = create_or_get_project("P")
     with pytest.raises(RuntimeError):

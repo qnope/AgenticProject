@@ -158,3 +158,28 @@ def test_agents_can_write_the_files_themselves():
     p = finished_monopoly()
     replace(p.functional_docs[1].path, "double", "triple")
     assert codes(p) == [("modified-after-approval", None), ("stale-rule", "PROP-02")]
+
+
+def test_whole_life_with_lists_and_dictionaries():
+    p = create_or_get_project("monopoly")
+    p.write_prd(["Un joueur paie un loyer.", "Un joueur peut aller en prison."]).approve()
+    rent = p.write_functional_doc("proprietes", "PROP", [{"text": "Le loyer double.", "sources": ["PRD-01"]}])
+    prison = p.write_functional_doc("prison", "PRI", [{"text": "Trois doubles.", "sources": ["PRD-02"]}])
+    stack = p.write_technical_doc("stack", {"Langage": "Python"})
+    for doc in (rent, prison, stack):
+        doc.approve()
+    p.create_story("proprietes", "Loyer", "Je paie.", ["PROP-01"], criteria=["Le loyer double."])
+    p.create_story("prison", "Prison", "Je vais en prison.", ["PRI-01"])
+    assert p.check() == []
+    finish(*p.stories)
+
+    assert p.prd.update(["Une case refusée est vendue aux enchères."]) == ["PRD-03"]
+    p.prd.approve()
+    assert codes(p) == [("need-without-rule", "PRD-03")]
+    p.prd.update({"PRD-02": {"status": "obsolete"}, "PRD-03": {"status": "obsolete"}})
+    p.prd.approve()
+    prison.update({"PRI-01": {"status": "obsolete"}})
+    prison.approve()
+    rent.update({"PROP-01": "Le loyer triple."})
+    rent.approve()
+    assert codes(p) == [("rule-not-removed", "PRI-01"), ("stale-rule", "PROP-01")]
