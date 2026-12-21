@@ -3,10 +3,27 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
-from .errors import CyclicDependencyError, InvalidProjectError, SpecAlreadyExistsError
+from . import documents, stories
+from .check import STAGE_ALL, check
+from .documents import Document, FunctionalDocument
+from .errors import (
+    CyclicDependencyError,
+    InvalidProjectError,
+    ProjectNotFoundError,
+    SpecAlreadyExistsError,
+)
+from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
+from .identifiers import next_identifier
+from .items import Need, Rule
+from .matrix import build_matrix, impact, write_matrix
+from .problems import CheckProblem
+from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
+from .stories import UserStory
+from .story_creation import create_story
 from .task import DONE, Task
 
 ENV_ROOT = "AGENTIC_PROJECTS_PATH"
@@ -142,6 +159,116 @@ class Project:
             if t["state"] != DONE and all(ts[d]["state"] == DONE for d in t["depends_on"])
         ]
 
+    # -- document chain: PRD, functional and technical documents --------------
+    # Everything below reads and writes Markdown files only, never project.json.
+    @property
+    def prd(self) -> Document | None:
+        return next(iter(documents.list_documents(self, PRD)), None)
+
+    def write_prd(self, body: str) -> Document:
+        """Create or rewrite the PRD, which becomes a draft."""
+        return documents.write_prd(self, body)
+
+    @property
+    def functional_docs(self) -> list[FunctionalDocument]:
+        return documents.list_documents(self, FUNCTIONAL)
+
+    def write_functional_doc(
+        self, domain: str, prefix: str, body: str, name: str | None = None
+    ) -> FunctionalDocument:
+        """Create or rewrite a document of `domain`, which becomes a draft.
+
+        `name` is the document's name inside the domain's folder, for a domain
+        split into several files.
+        """
+        return documents.write_functional_doc(self, domain, prefix, body, name)
+
+    @property
+    def technical_docs(self) -> list[Document]:
+        return documents.list_documents(self, TECHNICAL)
+
+    def write_technical_doc(self, name: str, body: str) -> Document:
+        """Create or rewrite a technical document, which becomes a draft."""
+        return documents.write_technical_doc(self, name, body)
+
+    @property
+    def needs(self) -> list[Need]:
+        """All needs, obsolete ones included. Raises if the PRD is malformed."""
+        prd = Snapshot(self._path).prd
+        require_valid([prd] if prd else [])
+        return prd.items if prd else []
+
+    @property
+    def rules(self) -> list[Rule]:
+        """All rules, obsolete ones included. Raises if a functional document is malformed."""
+        files = Snapshot(self._path).functional
+        require_valid(files)
+        return [rule for parsed in files for rule in parsed.items]
+
+    def next_id(self, prefix: str) -> str:
+        """The next identifier for "PRD", a domain prefix ("PROP") or its stories ("PROP-S")."""
+        return next_identifier(prefix, Snapshot(self._path).used_ids)
+
+    # -- document chain: user stories ----------------------------------------
+    @property
+    def stories(self) -> list[UserStory]:
+        """All stories, archived ones included. Raises if a story file is malformed."""
+        return stories.list_stories(self)
+
+    @property
+    def available_stories(self) -> list[UserStory]:
+        """Stories to do whose dependencies are all done."""
+        return stories.list_available_stories(self)
+
+    def story(self, identifier: str) -> UserStory:
+        return stories.get_story(self, identifier)
+
+    def create_story(
+        self,
+        domain: str,
+        title: str,
+        body: str,
+        covers: Iterable[str] = (),
+        *,
+        removes: Iterable[str] = (),
+        depends_on: Iterable[str] = (),
+        touches: Iterable[str] = (),
+        kind: str = FEATURE_STORY,
+    ) -> UserStory:
+        """Create the next story of `domain`.
+
+        A technical story that belongs to no functional domain goes to the
+        reserved domain "technique" and is numbered TECH-S01, TECH-S02...
+        """
+        return create_story(
+            self, domain, title, body, covers, removes, depends_on, touches, kind
+        )
+
+    # -- document chain: control ---------------------------------------------
+    def check(self, stage: str = STAGE_ALL) -> list[CheckProblem]:
+        """Every problem found, errors first. Never writes anything.
+
+        `stage` limits the control to what must already exist: "prd",
+        "functional" (PRD, functional and technical documents) or "all".
+        """
+        return check(Snapshot(self._path), stage)
+
+    def matrix(self) -> dict:
+        """Needs with their rules, rules with their stories and coverage."""
+        return build_matrix(Snapshot(self._path))
+
+    def write_matrix(self) -> dict:
+        """Regenerate `matrice.json` and both indexes; returns the matrix."""
+        return write_matrix(Snapshot(self._path))
+
+    def impact(self, identifier: str) -> dict:
+        """What depends on a need or a rule, directly or not.
+
+        Returns the `documents` citing the need, the `rules` serving it and the
+        `stories` concerned, including those that depend on these stories.
+        """
+        return impact(Snapshot(self._path), identifier)
+
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Project) and other._path == self._path
 
@@ -152,7 +279,7 @@ class Project:
         return f"Project({self._path.name!r})"
 
 
-def create_or_get_project(name: str) -> Project:
+def _project_path(name: str) -> Path:
     if (
         not isinstance(name, str)
         or not name
@@ -162,7 +289,19 @@ def create_or_get_project(name: str) -> Project:
         or "\0" in name
     ):
         raise ValueError(f"Invalid project name: {name!r}")
-    path = projects_root() / name
+    return projects_root() / name
+
+
+def get_project(name: str) -> Project:
+    """An existing project; unlike create_or_get_project(), never creates one."""
+    project = Project(_project_path(name))
+    if not project._json_path.exists():
+        raise ProjectNotFoundError(f"No project {name!r} in {projects_root()}")
+    return project
+
+
+def create_or_get_project(name: str) -> Project:
+    path = _project_path(name)
     project = Project(path)
     if (path / "project.json").exists():
         project._read()  # validate now so a corrupt project fails here

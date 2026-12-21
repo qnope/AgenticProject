@@ -1,0 +1,197 @@
+"""Needs and rules: the `- **ID** [status] (sources): text` lines of a document."""
+from __future__ import annotations
+
+import hashlib
+import re
+import textwrap
+from dataclasses import dataclass, field
+
+from .identifiers import NEED, NEED_PREFIX, RULE, kind_of
+from .problems import ERROR, CheckProblem
+
+ACTIVE = "active"
+OBSOLETE = "obsolete"
+ITEM_STATUSES = (ACTIVE, OBSOLETE)
+
+_SYNTAX = {
+    NEED: "- **PRD-NN** [active|obsolete]: text",
+    RULE: "- **PREFIX-NN** [active|obsolete] (PRD-NN, ...): text",
+}
+
+_DEFINITION = re.compile(
+    r"-\s+\*\*(?P<id>[^*\s]+)\*\*\s*\[(?P<status>[^\]]*)\]\s*"
+    r"(?:\((?P<sources>[^)]*)\))?\s*:(?P<text>.*)"
+)
+# Deliberately looser than the syntax: whatever looks like a definition must
+# either be one or be reported.
+_ATTEMPT = re.compile(
+    r"(?P<indent>\s*)[-*+]\s+\*\*\s*(?P<id>(?P<prefix>[A-Za-z][A-Za-z0-9]*)-[Ss]?(?P<number>[0-9]+))"
+    r"\s*(?P<next>\*\*\s*\[|\*\*|[\[(:])"
+)
+# Same idea for a line whose identifier is too damaged to be recognized.
+_STATUS_ATTEMPT = re.compile(
+    r"\s*[-*+]\s+(?:\*\*[^*\[]+\*\*|[^\s\[]+)\s*\[\s*(?:active|obsolete)\s*\]"
+)
+_CODE_FENCE = re.compile(r"(?P<indent>\s*)(?P<mark>`{3,}|~{3,})(?P<rest>.*)")
+
+
+def fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class Need:
+    """A need of the PRD."""
+
+    id: str
+    status: str
+    text: str
+    file: str
+    line: int
+    end_line: int = field(repr=False)  # last line of the element, included
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == ACTIVE
+
+    @property
+    def fingerprint(self) -> str:
+        """Short hash of the text alone, whitespace normalized."""
+        return fingerprint(" ".join(self.text.split()))
+
+
+@dataclass(frozen=True)
+class Rule(Need):
+    """A business rule of a functional document; `sources` are the needs it serves."""
+
+    sources: tuple[str, ...] = ()
+
+
+@dataclass
+class ParsedItems:
+    items: list[Need] = field(default_factory=list)
+    problems: list[CheckProblem] = field(default_factory=list)
+    broken_ids: set[str] = field(default_factory=set)  # identifiers of malformed lines
+
+
+def _attempt(line: str, prefix: str | None) -> tuple[bool, str | None]:
+    """Whether `line` tries to define an element, and the identifier it gives."""
+    match = _ATTEMPT.match(line)
+    if match is None:
+        return _STATUS_ATTEMPT.match(line) is not None, None
+    if match["next"].endswith("[") and match["next"].startswith("**"):
+        return True, match["id"]
+    # "- **UTF-8**: ..." is ordinary prose, "- **PROP-4**: ..." is not.
+    known = {NEED_PREFIX, (prefix or NEED_PREFIX).upper()}
+    attempted = match["prefix"].upper() in known or (
+        match["prefix"].isupper() and len(match["number"]) >= 2
+    )
+    return attempted and not match["indent"], match["id"]
+
+
+def parse_items(
+    body: str, kind: str, file: str, first_line: int = 1, prefix: str | None = None
+) -> ParsedItems:
+    """Read the elements of `body`, reporting every malformed line.
+
+    `first_line` is the line number of the body's first line in the file, and
+    `prefix` the prefix declared in the header of a functional document.
+    """
+    result = ParsedItems()
+    match: re.Match | None = None  # definition being read; None if it is malformed
+    inside = False  # whether indented lines belong to a definition
+    start = end = 0
+    more: list[str] = []
+    fence: tuple[str, int] | None = None
+
+    def report(line: int, message: str, identifier: str | None, code: str = "malformed-item") -> None:
+        if identifier and kind_of(identifier) == kind:
+            result.broken_ids.add(identifier)
+        result.problems.append(CheckProblem(ERROR, code, identifier, file, line, message))
+
+    def finish() -> None:
+        nonlocal match, inside
+        if match is not None:
+            _build(match, "\n".join(more), kind, file, start, end, result, report)
+        match, inside = None, False
+
+    for number, raw in enumerate(body.split("\n"), start=first_line):
+        line = raw.rstrip()
+        if fence is not None:
+            if inside:
+                more.append(line)
+                end = number
+            mark = line.strip()
+            if len(mark) >= len(fence[0]) and set(mark) == {fence[0][0]}:
+                fence = None
+            continue
+        if not line:
+            more.append("")
+            continue
+        indented = line[0].isspace()
+        if not indented:
+            finish()
+        opening = _CODE_FENCE.fullmatch(line)
+        if (
+            opening
+            and not (opening["mark"][0] == "`" and "`" in opening["rest"])
+            and (inside or len(opening["indent"].expandtabs(4)) <= 3)
+        ):
+            fence = (opening["mark"], number)
+            if inside:
+                more.append(line)
+                end = number
+            continue
+        attempted, identifier = _attempt(line, prefix)
+        if indented:
+            columns = line.expandtabs(4)
+            is_code = not inside and columns.startswith("    ")
+            if attempted and not is_code:
+                report(number, "a definition must not be indented", identifier)
+            if inside:
+                more.append(line)
+                end = number
+            continue
+        if not attempted:
+            continue
+        match = _DEFINITION.fullmatch(line)
+        inside, start, end, more = True, number, number, []
+        if match is None:
+            report(number, f"malformed definition, expected `{_SYNTAX[kind]}`", identifier)
+    finish()
+    if fence is not None:
+        report(fence[1], "this code block is never closed", None, "unclosed-code-block")
+    return result
+
+
+def _build(match, more, kind, file, start, end, result, report) -> None:
+    identifier, status = match["id"], match["status"].strip()
+    if kind_of(identifier) != kind:
+        owner = "the PRD defines needs (PRD-NN)" if kind == NEED else (
+            "a functional document defines rules (PREFIX-NN)"
+        )
+        report(start, f"{owner}, not {identifier!r}", identifier)
+        return
+    if status not in ITEM_STATUSES:
+        expected = " or ".join(ITEM_STATUSES)
+        report(start, f"unknown status {status!r}, expected {expected}", identifier, "unknown-status")
+        return
+    text = "\n".join(p for p in (match["text"].strip(), textwrap.dedent(more).strip("\n")) if p)
+    if not text.strip():
+        report(start, "the definition has no text", identifier)
+        return
+    if kind == NEED:
+        if match["sources"] is not None:
+            report(start, "a need has no sources", identifier)
+            return
+        result.items.append(Need(identifier, status, text, file, start, end))
+        return
+    listed = (match["sources"] or "").strip()
+    sources = [s.strip() for s in listed.split(",")] if listed else []
+    for source in sources:
+        if kind_of(source) is None:
+            report(start, f"malformed source {source!r}, expected (PRD-NN, ...)", identifier)
+            return
+    result.items.append(
+        Rule(identifier, status, text, file, start, end, tuple(dict.fromkeys(sources)))
+    )

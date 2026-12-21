@@ -9,7 +9,7 @@ description = "Manage agentic projects: a spec and dependency-ordered tasks pers
 readme = "CLAUDE.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["jsonschema>=4"]
+dependencies = ["jsonschema>=4", "PyYAML>=6"]
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
