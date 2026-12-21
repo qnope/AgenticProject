@@ -19,6 +19,7 @@ from .layout import (
     check_name,
     markdown_name,
 )
+from .locking import locked
 from .snapshot import ParsedFile, Snapshot, document_paths, parse_file, require_valid
 from .storage import write_atomic
 
@@ -65,10 +66,12 @@ class Document:
         return self._header()["status"]
 
     @property
+    @locked
     def is_approved(self) -> bool:
         """Whether the document is approved and nothing it relies on has changed since."""
         return is_approved(self._parsed(), Snapshot(self._project.path).needs)
 
+    @locked
     def approve(self) -> None:
         """Approve the current content, recording the fingerprints that detect changes."""
         parsed = self._parsed()

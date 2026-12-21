@@ -70,8 +70,6 @@ A task is **available** when it is not `Done` and every index in its `depends_on
 4. **A done story is never modified nor reopened.** A change leads to a new story.
 5. **The control is deterministic code.** It checks links, not meaning.
 
-There is **no lock between processes**: a single orchestrator is assumed. Writes are atomic, but two processes changing the same project at once can overwrite each other or be given the same identifier.
-
 ## Document chain: formats
 
 Each file starts with a YAML header (unknown keys are errors), managed by the library: a `body` passed to or returned by the API never contains it. Changing a header keeps the body byte for byte. Keys and statuses are in English, contents in the project's language.
@@ -142,6 +140,7 @@ Use properties wherever possible so client code stays Pythonic.
 | `project.create_specification(content: str)` | Create `spec.md`. If it already exists, throw an exception |
 | `project.specification` | Spec content as `str`, or `None` if no spec exists |
 | `project.approve_specification()` | Set `spec_state` to `Approved`. Raises `ValueError` if no spec exists |
+| `project.lock()` | Context manager grouping several calls, see Concurrency |
 | `project.create_task(content: str, depends_on: list[int])` | Create the next task, depending on the given indexes |
 | `project.tasks` | All tasks |
 | `project.available_tasks` | All available tasks (see above) |
@@ -226,6 +225,27 @@ Exit codes: 0 without errors (warnings allowed), 1 if the project has errors, 2 
 
 Every modification must be written to the persisted files (`project.json`, `spec.md`, `tasks/task_{N}.md`, or the Markdown files of the document chain) immediately, with `write_atomic`. In-memory state must never diverge from disk.
 
+## Concurrency
+
+Each project has one lock, shared by the threads and processes of a machine (`locking.py`). Every call that writes, or that reads several files, holds it: parallel calls never lose a change, give the same identifier twice, or see a half-done operation. Projects do not block each other. The operating system frees the lock if its owner dies.
+
+A new method that reads then writes, or reads several files, must be decorated with `@locked`. The same thread can take the lock again, so locked methods can call each other.
+
+What a single call cannot protect:
+
+- **A write based on an earlier read** must be grouped by the caller:
+
+  ```python
+  with project.lock():
+      line = f"- **{project.next_id('PRD')}** [active]: ...\n"
+      project.write_prd(project.prd.body + line)
+  ```
+
+- **Two workers picking the same story**: `start()` succeeds for one and raises `WorkflowError` for the others, which should pick another story.
+- **Files edited directly**, without the API, ignore the lock.
+
+Hold `lock()` for the time of a few calls, never while an agent works, and never across an `await`: coroutines of one thread count as the same owner. On Linux and macOS the lock is taken on the project's folder and leaves no file; on Windows it uses a `.lock` file in it. It does not protect a network folder used from several machines.
+
 ## Code map
 
 | Module | Role |
@@ -236,6 +256,7 @@ Every modification must be written to the persisted files (`project.json`, `spec
 | `approval.py`, `documents.py` | Fingerprints and approval, documents |
 | `stories.py`, `story_creation.py`, `context.py` | Story life cycle, creation, text for the developer agent |
 | `matrix.py`, `check.py`, `problems.py` | Coverage, matrix and impact, control, problem objects |
+| `locking.py` | Lock between threads and processes |
 | `cli.py`, `__main__.py` | Command line |
 
 Run the tests with `pip install -e ".[test]" && pytest`. CI covers Python 3.10 to 3.13. Runtime dependencies: `jsonschema` and `PyYAML` (`safe_load` only).
