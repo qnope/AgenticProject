@@ -9,7 +9,12 @@ from pathlib import Path
 from . import documents, stories
 from .check import STAGE_ALL, check
 from .documents import Document, FunctionalDocument
-from .errors import CyclicDependencyError, InvalidProjectError, SpecAlreadyExistsError
+from .errors import (
+    CyclicDependencyError,
+    InvalidProjectError,
+    ProjectNotFoundError,
+    SpecAlreadyExistsError,
+)
 from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
 from .identifiers import next_identifier
 from .items import Need, Rule
@@ -273,7 +278,7 @@ class Project:
         return f"Project({self._path.name!r})"
 
 
-def create_or_get_project(name: str) -> Project:
+def _project_path(name: str) -> Path:
     if (
         not isinstance(name, str)
         or not name
@@ -283,7 +288,19 @@ def create_or_get_project(name: str) -> Project:
         or "\0" in name
     ):
         raise ValueError(f"Invalid project name: {name!r}")
-    path = projects_root() / name
+    return projects_root() / name
+
+
+def get_project(name: str) -> Project:
+    """An existing project; unlike create_or_get_project(), never creates one."""
+    project = Project(_project_path(name))
+    if not project._json_path.exists():
+        raise ProjectNotFoundError(f"No project {name!r} in {projects_root()}")
+    return project
+
+
+def create_or_get_project(name: str) -> Project:
+    path = _project_path(name)
     project = Project(path)
     if (path / "project.json").exists():
         project._read()  # validate now so a corrupt project fails here
