@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
-from . import documents
+from . import documents, stories
 from .documents import Document, FunctionalDocument
 from .errors import CyclicDependencyError, InvalidProjectError, SpecAlreadyExistsError
-from .headers import FUNCTIONAL, PRD, TECHNICAL
+from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
 from .identifiers import next_identifier
 from .items import Need, Rule
 from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
+from .stories import UserStory
 from .task import DONE, Task
 
 ENV_ROOT = "AGENTIC_PROJECTS_PATH"
@@ -197,6 +199,41 @@ class Project:
     def next_id(self, prefix: str) -> str:
         """The next identifier for "PRD", a domain prefix ("PROP") or its stories ("PROP-S")."""
         return next_identifier(prefix, Snapshot(self._path).used_ids)
+
+    # -- document chain: user stories ----------------------------------------
+    @property
+    def stories(self) -> list[UserStory]:
+        """All stories, archived ones included. Raises if a story file is malformed."""
+        return stories.list_stories(self)
+
+    @property
+    def available_stories(self) -> list[UserStory]:
+        """Stories to do whose dependencies are all done."""
+        return stories.list_available_stories(self)
+
+    def story(self, identifier: str) -> UserStory:
+        return stories.get_story(self, identifier)
+
+    def create_story(
+        self,
+        domain: str,
+        title: str,
+        body: str,
+        covers: Iterable[str] = (),
+        *,
+        removes: Iterable[str] = (),
+        depends_on: Iterable[str] = (),
+        touches: Iterable[str] = (),
+        kind: str = FEATURE_STORY,
+    ) -> UserStory:
+        """Create the next story of `domain`.
+
+        A technical story that belongs to no functional domain goes to the
+        reserved domain "technique" and is numbered TECH-S01, TECH-S02...
+        """
+        return stories.create_story(
+            self, domain, title, body, covers, removes, depends_on, touches, kind
+        )
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Project) and other._path == self._path

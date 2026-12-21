@@ -153,10 +153,10 @@ class Snapshot:
                 used.update((parsed.header or {}).get(key, ()))
         return used
 
-    def duplicates(self) -> Iterator[CheckProblem]:
+    def duplicates(self, files: list[ParsedFile] | None = None) -> Iterator[CheckProblem]:
         """One problem for each definition of an identifier after the first one."""
         first: dict[str, str] = {}
-        for parsed in self.files:
+        for parsed in self.files if files is None else files:
             if parsed.kind == BACKLOG:
                 own = [(parsed.header["id"], parsed.line_of("id"))] if parsed.header else []
             else:
