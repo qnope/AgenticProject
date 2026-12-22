@@ -27,8 +27,9 @@ from .problems import CheckProblem
 from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
 from .stories import UserStory
-from .story_creation import create_story
+from .story_writing import create_story
 from .task import DONE, Task
+from .writing import ProjectObject, write_object
 
 ENV_ROOT = "AGENTIC_PROJECTS_PATH"
 
@@ -179,8 +180,19 @@ class Project:
             if t["state"] != DONE and all(ts[d]["state"] == DONE for d in t["depends_on"])
         ]
 
-    # -- document chain: PRD, functional and technical documents --------------
+    # -- document chain --------------------------------------------------------
     # Everything below reads and writes Markdown files only, never project.json.
+    @locked
+    def write(self, content: ProjectObject) -> Document | UserStory:
+        """Save a PrdDoc, FunctionalDoc, TechnicalDoc or StoryDoc in its file.
+
+        A document is created or replaced, and becomes a draft. A story without
+        an `id` is created; with one, it is replaced, provided that nobody is
+        working on it and that it is not done. The `status` of the object is
+        ignored: it only changes through approve(), start() and so on.
+        """
+        return write_object(self, content)
+
     @property
     def prd(self) -> ElementsDocument | None:
         return next(iter(documents.list_documents(self, PRD)), None)
@@ -291,18 +303,19 @@ class Project:
         kind: str = FEATURE_STORY,
         criteria: Sequence[str] = (),
         notes: Content | None = None,
+        out_of_scope: Content | None = None,
     ) -> UserStory:
         """Create the next story of `domain`.
 
-        `body` is the story itself, `criteria` the list of acceptance criteria
-        and `notes` the technical notes.
+        `body` is the story itself, `criteria` the list of acceptance criteria,
+        `notes` the technical notes and `out_of_scope` what it leaves to others.
 
         A technical story that belongs to no functional domain goes to the
         reserved domain "technique" and is numbered TECH-S01, TECH-S02...
         """
         return create_story(
             self, domain, title, body, covers, removes, depends_on, touches, kind,
-            criteria, notes,
+            criteria, notes, out_of_scope,
         )
 
     # -- document chain: control ---------------------------------------------
