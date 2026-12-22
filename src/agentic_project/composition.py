@@ -1,14 +1,14 @@
 """Bodies of documents and stories, generated from Python values."""
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from . import markdown
-from .elements import Element, ElementReader, Elements, signature
+from .elements import ElementReader, Elements
 from .errors import DocumentFormatError
 from .identifiers import NEED
-from .items import parse_items
-from .layout import CRITERIA_HEADING, NEEDS_HEADING, NOTES_HEADING, RULES_HEADING
+from .items import Need, definition, parse_items, signature
+from .layout import FUNCTIONAL_HEADINGS, PRD_HEADINGS, STORY_HEADINGS
 from .markdown import Content
 from .snapshot import ParsedFile
 
@@ -27,16 +27,17 @@ def elements_body(
     elements: Elements,
     title: str,
     sections: Mapping[str, Content],
-    later: Collection[str],
 ) -> str:
     """A PRD or a functional document.
 
-    The elements come before the first section whose heading is in `later`,
-    which is where the document's template puts them.
+    The elements come where the document's template puts them: before the first
+    section that the template places after them.
     """
     if not isinstance(sections, Mapping):
         raise TypeError("sections must be a dictionary from heading to content")
     own = _elements_heading(reader.kind)
+    template = list((PRD_HEADINGS if reader.kind == NEED else FUNCTIONAL_HEADINGS).values())
+    later = template[template.index(own) + 1 :]
     if own in sections:
         raise ValueError(f"the section {own!r} is generated from the {reader.kind}s")
     headings = list(sections)
@@ -54,7 +55,7 @@ def elements_body(
             render(headings[split:]),
         ]
     )
-    _verify(body, reader, [e.signature for e in reader.elements])
+    _verify(body, reader, [signature(e) for e in reader.elements])
     return body
 
 
@@ -77,36 +78,44 @@ def updated_body(parsed: ParsedFile, reader: ElementReader, elements: Elements) 
             lines[first : last + 1] = _definitions([changed[item.id]])
     body = "\n".join(lines)
     expected = [
-        changed[i.id].signature if i.id in changed else signature(i) for i in parsed.items
+        signature(changed.get(i.id, i)) for i in parsed.items
     ]
-    _verify(body, reader, expected + [e.signature for e in added])
+    _verify(body, reader, expected + [signature(e) for e in added])
     return body
 
 
-def story_body(body: Content, criteria: Sequence[str], notes: Content | None) -> str:
+def story_body(
+    body: Content,
+    criteria: Sequence[str],
+    notes: Content | None,
+    out_of_scope: Content | None,
+    others: Mapping[str, Content] | None = None,
+) -> str:
     if isinstance(criteria, str) or not isinstance(criteria, Sequence):
         raise TypeError("criteria must be a list of texts")
     text = markdown.render(body)
-    if not criteria and notes is None:
+    if not criteria and notes is None and out_of_scope is None and not others:
         return text
-    blocks = [text]
-    if criteria:
-        blocks.append(markdown.heading(CRITERIA_HEADING, 2))
-        blocks.append("\n".join(markdown.list_item(c, markdown.CHECKBOX) for c in criteria))
-    if notes is not None:
-        blocks += [markdown.heading(NOTES_HEADING, 2), markdown.render(notes, 3)]
-    return markdown.join(blocks)
+    checklist = "\n".join(markdown.list_item(c, markdown.CHECKBOX) for c in criteria)
+    sections = {
+        STORY_HEADINGS["criteria"]: checklist or None,
+        STORY_HEADINGS["notes"]: notes,
+        STORY_HEADINGS["out_of_scope"]: out_of_scope,
+        **(others or {}),
+    }
+    given = {heading: content for heading, content in sections.items() if content is not None}
+    return markdown.join([text, markdown.render(given)])
 
 
 def _elements_heading(kind: str) -> str:
-    return NEEDS_HEADING if kind == NEED else RULES_HEADING
+    return PRD_HEADINGS["needs"] if kind == NEED else FUNCTIONAL_HEADINGS["rules"]
 
 
-def _definitions(elements: list[Element]) -> list[str]:
-    return [line for e in elements for line in e.markdown.split("\n")]
+def _definitions(elements: list[Need]) -> list[str]:
+    return [line for e in elements for line in definition(e).split("\n")]
 
 
-def _with_first_elements(lines: list[str], added: list[Element], heading: str) -> list[str]:
+def _with_first_elements(lines: list[str], added: list[Need], heading: str) -> list[str]:
     """Add elements to a document that has none, under their usual heading."""
     title = markdown.heading(heading, 2)
     stripped = [line.rstrip() for line in lines]

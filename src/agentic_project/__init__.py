@@ -7,6 +7,8 @@ from .errors import (
     UnknownIdentifierError,
     WorkflowError,
 )
+from .items import Need, Rule
+from .objects import FunctionalDoc, PrdDoc, StoryDoc, TechnicalDoc
 from .problems import CheckProblem
 from .project import Project, create_or_get_project, projects_root
 from .stories import UserStory
@@ -17,11 +19,17 @@ __all__ = [
     "CheckProblem",
     "CyclicDependencyError",
     "DocumentFormatError",
+    "FunctionalDoc",
     "InvalidProjectError",
+    "Need",
+    "PrdDoc",
     "Project",
+    "Rule",
     "SpecAlreadyExistsError",
+    "StoryDoc",
     "Task",
     "TaskDoneError",
+    "TechnicalDoc",
     "UnknownIdentifierError",
     "UserStory",
     "WorkflowError",

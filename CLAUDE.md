@@ -27,7 +27,8 @@ Projects live under `<HOME>/AgenticProjects`, or under the directory given by th
         {name}.md
     technique/
       index.md       # generated
-      {name}.md      # suggested: stack, donnees, api, structure, conventions
+      technique.md   # the only one at first, split when it grows too long:
+      {name}.md      # stack, donnees, api, structure (with conventions and tests)
     backlog/
       {domain}/{ID}.md
       archive/{ID}.md  # done stories put away
@@ -126,7 +127,7 @@ There is no "modified" status: changes are computed from fingerprints (short has
 - `approve()` records the fingerprint of the body and, for a functional document, of the needs it cites. Approving again updates them.
 - `story.start()` records the fingerprints of the rules in `covers`. `mark_as_done()` refuses if one has changed: call `fail()`, `reset()` and `start()` to work on the current version.
 - An active rule is **covered** if an unfinished story cites it, or if a done story (archived or not) cites it with the current fingerprint.
-- If a rule becomes obsolete under an unfinished story, edit the story's header to move it from `covers` to `removes`.
+- If a rule becomes obsolete under an unfinished story, move it from `covers` to `removes`: change `story.content` and `project.write()` it.
 
 ## Public API
 
@@ -164,7 +165,7 @@ Handles (`Document`, `UserStory`) hold no state: every access reads the disk aga
 | `doc.approve()` | Raises `DocumentFormatError` if the document is malformed, `UnknownIdentifierError` if it cites unknown needs |
 | `project.needs`, `project.rules` | Elements with `id`, `status`, `text`, `file`, `line`, `fingerprint`, and `sources` for rules |
 | `project.next_id(prefix)` | Next number for `"PRD"`, `"PROP"` or `"PROP-S"`, counting obsolete, archived, malformed and merely cited identifiers |
-| `project.create_story(domain, title, body, covers=(), *, removes, depends_on, touches, kind="feature", criteria=(), notes=None)` | Number and create a story, with its acceptance criteria and technical notes |
+| `project.create_story(domain, title, body, covers=(), *, removes, depends_on, touches, kind="feature", criteria=(), notes=None, out_of_scope=None)` | Number and create a story, with its acceptance criteria and technical notes |
 | `project.stories`, `project.story(id)` | Stories, archived ones included |
 | `project.available_stories` | `todo` stories whose dependencies are all `done` |
 | `story.start()`, `.fail(reason)`, `.reset()`, `.mark_as_done()` | Life cycle. `start()` requires all dependencies to be done |
@@ -175,18 +176,60 @@ Handles (`Document`, `UserStory`) hold no state: every access reads the disk aga
 | `project.write_matrix()` | Regenerate `matrice.json` and both indexes |
 | `project.impact(id)` | `documents`, `rules` and `stories` that depend on a need or a rule, directly or not |
 
+### Objects
+
+Six classes hold the contents of the files. They are plain values: changing one changes no file until `project.write()`.
+
+| Class | Fields |
+|---|---|
+| `PrdDoc` | `problem`, `users`, `needs`, `out_of_scope`, `constraints`, `success_criteria` |
+| `FunctionalDoc` | `domain`, `prefix`, `context`, `journey`, `rules`, `error_cases`, `out_of_scope`; `name` for a file of a split domain |
+| `TechnicalDoc` | `stack`, `data_model`, `api`, `structure`, `conventions`, `tests`, `decisions`, all optional; `name` of the file, `technique` by default |
+| `StoryDoc` | `domain`, `title`, `sentence`, `criteria`, `notes`, optional `out_of_scope`; `kind`, `covers`, `removes`, `depends_on`, `touches`, `id` |
+| `Need` | text, `id`, `status` |
+| `Rule` | text, `id`, `status`, `sources` |
+
+The four documents also have a `status`, and a `title` when it is not in the header. `other` holds the sections that the class does not know, by heading.
+
+| Call | Behavior |
+|------|----------|
+| `obj.to_markdown()` | Text of the whole file, header included. For `Need` and `Rule`, their line |
+| `Class.from_markdown(text)` | The reverse. Raises `DocumentFormatError` if the text is malformed |
+| `project.write(obj)` | Save the object and return its handle. A document is created or replaced and becomes a draft. A `StoryDoc` without `id` is created, with an `id` it replaces a story that is `todo` or `failed` |
+| `doc.content`, `story.content` | The object read from the file, ready to be changed and written |
+
+```python
+project.write(PrdDoc(
+    problem="...", users={"Joueur": "Joue une partie."},
+    needs={"Propriétés": [Need("Un joueur peut acheter une case libre.")]},
+    out_of_scope=["Jeu en ligne"], constraints=[], success_criteria=["..."],
+)).approve()
+
+prd = project.prd.content
+prd.constraints = ["Navigateur"]
+project.write(prd)
+```
+
+- `project.write()` refuses a missing section; give `[]` when there is nothing to say. `None` means that the file has no such section.
+- `status` is ignored by `project.write()`: it only changes through `approve()`, `start()` and so on.
+- Without a project, `to_markdown()` numbers new elements after the identifiers of the object alone. `project.write()` counts the whole project.
+- Lines of a file that fit in no field go to `unplaced`, and `to_markdown()` then refuses to drop them.
+- The ticks of a story's criteria are not kept: a rewritten story starts over.
+
 ### Generated Markdown
 
-Writing functions take lists and dictionaries, and the library generates the Markdown. The order is always the insertion order.
+The other writing functions, shortcuts for the same files, take lists and dictionaries, and the library generates the Markdown. The order is always the insertion order.
+
+The fields of the objects accept the same values.
 
 **Elements** (`needs`, `rules`, `update()`) are either:
 
 - a dictionary from identifier to element;
 - a list of new elements, which get the next free identifiers.
 
-An element is a text, or a dictionary with `text`, `status` and, for a rule, `sources`. What is not given is kept from the element that already has this identifier, wherever it is in the project; otherwise the status is `active`, and a rule without `sources` is refused. In the `write_*` functions, a key that is no identifier is a heading grouping the elements under it.
+An element is a text, a dictionary with `text`, `status` and, for a rule, `sources`, or a complete `Need` or `Rule`. With a text or a dictionary, what is not given is kept from the element that already has this identifier, wherever it is in the project; otherwise the status is `active`, and a rule without `sources` is refused. In the `write_*` functions, a key that is no identifier is a heading grouping the elements under it; `""` groups those without heading.
 
-**Content** (`sections`, technical documents, story `body` and `notes`) is a text written as is, a list (bullets) or a dictionary from heading to content.
+**Content** (`sections`, technical documents, story `body` and `notes`) is a text written as is, a list (bullets) or a dictionary from heading to content, `""` being the text above the first heading.
 
 ```python
 project.write_prd(
@@ -208,7 +251,7 @@ doc.update({"PROP-01": {"status": "obsolete"}})             # keeps text and sou
 
 - `write_*` replaces the whole document: sections that are not given again are gone. Use `update()` to change a few elements.
 - A string in place of the elements or content is the complete Markdown body, written byte for byte.
-- `title` defaults to the project, domain or file name. The headings `Besoins`, `Règles métier`, `Critères d'acceptation` and `Notes techniques` are constants in `layout.py`.
+- `title` defaults to the project, domain or file name. The headings of each kind of file are constants in `layout.py`.
 - What is generated is read back before it is written: a text that would break the document (code block left open, hidden definition) is refused.
 
 ### Notes
@@ -296,7 +339,8 @@ Hold `lock()` for the time of a few calls, never while an agent works, and never
 | `front_matter.py`, `items.py`, `snapshot.py` | Reading: YAML header, needs and rules, whole project |
 | `approval.py`, `documents.py` | Fingerprints and approval, documents |
 | `markdown.py`, `elements.py`, `composition.py` | Markdown generator, needs and rules given as Python values, whole bodies |
-| `stories.py`, `story_creation.py`, `context.py` | Story life cycle, creation, text for the developer agent |
+| `objects.py`, `sections.py`, `writing.py` | Classes for the contents of files, reading a body back into fields, `project.write()` |
+| `stories.py`, `story_writing.py`, `context.py` | Story life cycle, creation and rewriting, text for the developer agent |
 | `matrix.py`, `check.py`, `problems.py` | Coverage, matrix and impact, control, problem objects |
 | `locking.py` | Lock between threads and processes |
 | `cli.py`, `__main__.py` | Command line |

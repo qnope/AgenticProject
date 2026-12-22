@@ -1,7 +1,8 @@
 """Markdown generator: titles, sections, paragraphs and lists from Python values.
 
 Free content is a text (Markdown, written as is), a list (one bullet for each
-text) or a dictionary (one section for each heading, in insertion order).
+text) or a dictionary (one section for each heading, in insertion order). The
+heading "" stands for what comes above the first section.
 """
 from __future__ import annotations
 
@@ -45,9 +46,11 @@ def render(content: Content, level: int = 2) -> str:
     if isinstance(content, (list, tuple)):
         return "\n".join(list_item(text) for text in content)
     if isinstance(content, Mapping):
+        if "" in list(content)[1:]:
+            raise ValueError('the content under "" must come first')
         return join(
             block
             for title, value in content.items()
-            for block in (heading(title, level), render(value, level + 1))
+            for block in (heading(title, level) if title != "" else "", render(value, level + 1))
         )
     raise TypeError(f"expected a text, a list or a dictionary, not {type(content).__name__}")

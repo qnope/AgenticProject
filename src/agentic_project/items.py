@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import re
 import textwrap
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 
+from . import markdown
+from .errors import DocumentFormatError
 from .identifiers import NEED, NEED_PREFIX, RULE, kind_of
 from .problems import ERROR, CheckProblem
 
@@ -32,7 +34,7 @@ _ATTEMPT = re.compile(
 _STATUS_ATTEMPT = re.compile(
     r"\s*[-*+]\s+(?:\*\*[^*\[]+\*\*|[^\s\[]+)\s*\[\s*(?:active|obsolete)\s*\]"
 )
-_CODE_FENCE = re.compile(r"(?P<indent>\s*)(?P<mark>`{3,}|~{3,})(?P<rest>.*)")
+CODE_FENCE = re.compile(r"(?P<indent>\s*)(?P<mark>`{3,}|~{3,})(?P<rest>.*)")
 
 
 def fingerprint(text: str) -> str:
@@ -41,14 +43,15 @@ def fingerprint(text: str) -> str:
 
 @dataclass(frozen=True)
 class Need:
-    """A need of the PRD."""
+    """A need of the PRD. `file` and `line` tell where it was read, if it was."""
 
-    id: str
-    status: str
     text: str
-    file: str
-    line: int
-    end_line: int = field(repr=False)  # last line of the element, included
+    _: KW_ONLY
+    id: str | None = None  # None: numbered when the project writes it
+    status: str = ACTIVE
+    file: str | None = field(default=None, compare=False)
+    line: int | None = field(default=None, compare=False)
+    end_line: int | None = field(default=None, compare=False, repr=False)  # included
 
     @property
     def is_active(self) -> bool:
@@ -59,12 +62,48 @@ class Need:
         """Short hash of the text alone, whitespace normalized."""
         return fingerprint(" ".join(self.text.split()))
 
+    def to_markdown(self) -> str:
+        """The definition of this element, as a list item without final newline."""
+        if self.id is None:
+            raise ValueError("this element has no identifier yet: give it an `id`")
+        text = definition(self)
+        if signature(type(self).from_markdown(text)) != signature(self):
+            raise ValueError(f"{self.id} would not be read back as it is")
+        return text
+
+    @classmethod
+    def from_markdown(cls, text: str) -> Need:
+        """Read one definition. Raises DocumentFormatError if it is malformed."""
+        found = parse_items(text.strip("\n"), RULE if issubclass(cls, Rule) else NEED, "(text)")
+        if found.problems:
+            raise DocumentFormatError(found.problems)
+        lines = len(text.strip("\n").split("\n"))
+        if len(found.items) != 1 or (found.items[0].line, found.items[0].end_line) != (1, lines):
+            raise ValueError("expected the definition of one element and nothing else")
+        return found.items[0]
+
 
 @dataclass(frozen=True)
 class Rule(Need):
     """A business rule of a functional document; `sources` are the needs it serves."""
 
+    _: KW_ONLY
     sources: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if isinstance(self.sources, list):
+            object.__setattr__(self, "sources", tuple(self.sources))
+
+
+def definition(item: Need) -> str:
+    sources = getattr(item, "sources", ())
+    cited = f" ({', '.join(sources)})" if sources else ""
+    return markdown.list_item(f"**{item.id}** [{item.status}]{cited}: {item.text}")
+
+
+def signature(item: Need) -> tuple:
+    """What must be read back from a file after this element was written to it."""
+    return item.id, item.status, tuple(getattr(item, "sources", ())), item.fingerprint
 
 
 @dataclass
@@ -131,7 +170,7 @@ def parse_items(
         indented = line[0].isspace()
         if not indented:
             finish()
-        opening = _CODE_FENCE.fullmatch(line)
+        opening = CODE_FENCE.fullmatch(line)
         if (
             opening
             and not (opening["mark"][0] == "`" and "`" in opening["rest"])
@@ -180,11 +219,12 @@ def _build(match, more, kind, file, start, end, result, report) -> None:
     if not text.strip():
         report(start, "the definition has no text", identifier)
         return
+    where = {"file": file, "line": start, "end_line": end}
     if kind == NEED:
         if match["sources"] is not None:
             report(start, "a need has no sources", identifier)
             return
-        result.items.append(Need(identifier, status, text, file, start, end))
+        result.items.append(Need(text, id=identifier, status=status, **where))
         return
     listed = (match["sources"] or "").strip()
     sources = [s.strip() for s in listed.split(",")] if listed else []
@@ -193,5 +233,5 @@ def _build(match, more, kind, file, start, end, result, report) -> None:
             report(start, f"malformed source {source!r}, expected (PRD-NN, ...)", identifier)
             return
     result.items.append(
-        Rule(identifier, status, text, file, start, end, tuple(dict.fromkeys(sources)))
+        Rule(text, id=identifier, status=status, sources=tuple(dict.fromkeys(sources)), **where)
     )

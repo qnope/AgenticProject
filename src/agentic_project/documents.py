@@ -14,8 +14,6 @@ from .headers import APPROVED, DRAFT, FUNCTIONAL, PRD, TECHNICAL, is_functional_
 from .identifiers import NEED, NEED_PREFIX, RULE
 from .items import Rule, parse_items
 from .layout import (
-    AFTER_NEEDS,
-    AFTER_RULES,
     FUNCTIONAL_DIR,
     INDEX_FILE,
     PRD_FILE,
@@ -26,8 +24,9 @@ from .layout import (
 )
 from .locking import locked
 from .markdown import Content
+from .objects import FunctionalDoc, PrdDoc, TechnicalDoc
 from .snapshot import ParsedFile, Snapshot, document_paths, parse_file, require_valid
-from .storage import write_atomic
+from .storage import read_text, write_atomic
 
 if TYPE_CHECKING:
     from .project import Project
@@ -70,6 +69,16 @@ class Document:
     def status(self) -> str:
         """`draft` or `approved`, as written in the header."""
         return self._header()["status"]
+
+    @property
+    def content(self) -> PrdDoc | FunctionalDoc | TechnicalDoc:
+        """The document as an object, to read it or to change it and `project.write()` it."""
+        text, file = read_text(self._path), self._path.relative_to(self._project.path).as_posix()
+        if self._kind == PRD:
+            return PrdDoc.from_markdown(text, file)
+        content = TechnicalDoc.from_markdown(text, file)
+        content.name = self._path.stem
+        return content
 
     @property
     @locked
@@ -122,10 +131,10 @@ class ElementsDocument(Document):
         require_valid([parsed])
         snapshot = Snapshot(self._project.path)
         if self._kind == PRD:
-            reader = _reader(snapshot, NEED, NEED_PREFIX)
+            reader = element_reader(snapshot, NEED, NEED_PREFIX)
         else:
             require_approved_prd(snapshot, f"update {parsed.file}")
-            reader = _reader(snapshot, RULE, parsed.header["prefix"])
+            reader = element_reader(snapshot, RULE, parsed.header["prefix"])
         body = updated_body(parsed, reader, elements)
         updated = [e.id for e in reader.elements]
         own = {i.id for i in parsed.items}
@@ -140,6 +149,18 @@ class ElementsDocument(Document):
 
 
 class FunctionalDocument(ElementsDocument):
+    @property
+    def content(self) -> FunctionalDoc:
+        file = self._path.relative_to(self._project.path).as_posix()
+        content = FunctionalDoc.from_markdown(read_text(self._path), file)
+        for name in (None, self._path.stem):
+            if _functional_path(self._project.path, content.domain, name) == self._path:
+                content.name = name
+                break
+        else:
+            content.unplaced.append(f"{file} is not a file name that write() would choose")
+        return content
+
     @property
     def domain(self) -> str:
         return self._header()["domain"]
@@ -168,7 +189,7 @@ def list_documents(project: Project, kind: str) -> list[Document]:
     return [cls(project, path, kind) for path in document_paths(project.path, kind)]
 
 
-def _reader(snapshot: Snapshot, kind: str, prefix: str) -> ElementReader:
+def element_reader(snapshot: Snapshot, kind: str, prefix: str) -> ElementReader:
     existing = snapshot.needs if kind == NEED else snapshot.rules
     return ElementReader(kind, prefix, existing, snapshot.used_ids)
 
@@ -189,9 +210,9 @@ def write_prd(
         _text_only(title, sections)
         body = needs
     else:
-        reader = _reader(snapshot, NEED, NEED_PREFIX)
+        reader = element_reader(snapshot, NEED, NEED_PREFIX)
         title = default_title(project.path.name) if title is None else title
-        body = elements_body(reader, needs, title, {} if sections is None else sections, AFTER_NEEDS)
+        body = elements_body(reader, needs, title, {} if sections is None else sections)
     front_matter.check_body(body)
     kept = parse_items(body, NEED, PRD_FILE)
     _refuse_lost_ids(snapshot.prd, {i.id for i in kept.items} | kept.broken_ids)
@@ -240,9 +261,9 @@ def write_functional_doc(
         _text_only(title, sections)
         body = rules
     else:
-        reader = _reader(snapshot, RULE, prefix)
+        reader = element_reader(snapshot, RULE, prefix)
         title = default_title(name or domain) if title is None else title
-        body = elements_body(reader, rules, title, {} if sections is None else sections, AFTER_RULES)
+        body = elements_body(reader, rules, title, {} if sections is None else sections)
     front_matter.check_body(body)
     require_approved_prd(snapshot, "write a functional document")
 

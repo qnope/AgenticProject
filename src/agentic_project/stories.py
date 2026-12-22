@@ -18,8 +18,9 @@ from .layout import (
     markdown_name,
 )
 from .locking import locked
+from .objects import StoryDoc
 from .snapshot import ParsedFile, Snapshot, parse_file, require_valid
-from .storage import write_atomic
+from .storage import read_text, write_atomic
 
 if TYPE_CHECKING:
     from .project import Project
@@ -112,6 +113,15 @@ class UserStory:
     @property
     def body(self) -> str:
         return self._parsed().body
+
+    @property
+    @locked
+    def content(self) -> StoryDoc:
+        """The story as an object, to read it or to change it and `project.write()` it."""
+        parsed = self._parsed()
+        content = StoryDoc.from_markdown(read_text(parsed.path), parsed.file)
+        content.domain = self.domain
+        return content
 
     @property
     def is_done(self) -> bool:

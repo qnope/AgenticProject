@@ -45,16 +45,27 @@ class ParsedFile:
 
 
 def parse_file(root: Path, path: Path, kind: str) -> ParsedFile:
-    parsed = ParsedFile(kind, path, path.relative_to(root).as_posix())
-    own_id = path.stem if kind == BACKLOG and kind_of(path.stem) else None
-    if own_id:
-        parsed.broken_ids.add(own_id)  # until the header proves to be valid
+    file = path.relative_to(root).as_posix()
     try:
-        text = read_text(path)
+        return parse_text(read_text(path), kind, path, file)
     except UnicodeDecodeError as e:
+        parsed = ParsedFile(kind, path, file)
+        own_id = _id_from_name(path, kind)
+        parsed.broken_ids.update({own_id} if own_id else ())
         line = e.object[: e.start].count(b"\n") + 1
         parsed.fault("malformed-file", "the file is not valid UTF-8", line, own_id)
         return parsed
+
+
+def _id_from_name(path: Path, kind: str) -> str | None:
+    return path.stem if kind == BACKLOG and kind_of(path.stem) else None
+
+
+def parse_text(text: str, kind: str, path: Path, file: str) -> ParsedFile:
+    parsed = ParsedFile(kind, path, file)
+    own_id = _id_from_name(path, kind)
+    if own_id:
+        parsed.broken_ids.add(own_id)  # until the header proves to be valid
     header, parsed.body, parsed.body_line = front_matter.split(text)
     data: dict = {}
     if header is None:
