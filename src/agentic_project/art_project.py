@@ -1,14 +1,18 @@
 """The part of `Project` that deals with the optional artistic branch."""
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
+from pathlib import Path
 
 from . import art_documents
 from .art_documents import ArtDirection, AssetDocument
+from .branch import has_art
 from .delivery import Files, deliver_asset
 from .elements import Elements
-from .errors import UnknownIdentifierError
+from .errors import UnknownIdentifierError, WorkflowError
 from .locking import locked
+from .manifest import export_assets
 from .markdown import Content
 from .project_asset import ProjectAsset
 from .snapshot import Snapshot, require_valid
@@ -87,3 +91,16 @@ class ArtBranch:
         """
         deliver_asset(self, identifier, files, origin, license, tool, model, seed, prompt)
         return self.asset(identifier)
+
+    @locked
+    def export_assets(self, destination: str | os.PathLike) -> Path:
+        """Copy the manifest and the files it cites to the application's repository.
+
+        The manifest is regenerated first. In `destination`, only files cited by
+        the manifest of a former export are deleted. Returns the path of the
+        copied manifest, which gives paths relative to itself.
+        """
+        snapshot = Snapshot(self.path)
+        if not has_art(snapshot):
+            raise WorkflowError("Cannot export: the project has no artistic branch")
+        return export_assets(snapshot, Path(destination))

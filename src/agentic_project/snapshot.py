@@ -112,6 +112,13 @@ def require_valid(files: Iterable[ParsedFile]) -> None:
         raise DocumentFormatError(problems)
 
 
+def require_consistent(snapshot: Snapshot) -> None:
+    """A file generated from half-read documents would hide elements: refuse instead."""
+    require_valid(snapshot.files)
+    if duplicates := list(snapshot.duplicates()):
+        raise DocumentFormatError(duplicates)
+
+
 def document_paths(root: Path, kind: str) -> list[Path]:
     """The files of one kind, without the generated indexes."""
     if kind == PRD:

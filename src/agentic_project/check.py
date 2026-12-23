@@ -4,10 +4,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 
 from .approval import outdated_approval
+from .coverage import REACTIVATED, STALE, UNCOVERED, UNREMOVED, cites, coverage
 from .headers import DONE, FEATURE_STORY, TECHNICAL_STORY
 from .identifiers import NEED, RULE, STORY, kind_of, prefix_of, sort_key
 from .layout import PRD_FILE, TECHNICAL_DIR, markdown_name
-from .matrix import REACTIVATED, STALE, UNCOVERED, UNREMOVED, cites, coverage
 from .problems import ERROR, WARNING, CheckProblem
 from .snapshot import ParsedFile, Snapshot
 

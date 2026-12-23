@@ -341,7 +341,10 @@ class Project(ArtBranch):
 
     @locked
     def write_matrix(self) -> dict:
-        """Regenerate `matrice.json` and both indexes; returns the matrix."""
+        """Regenerate `matrice.json`, the indexes and, with an artistic branch, the manifest.
+
+        Returns the matrix.
+        """
         return write_matrix(Snapshot(self._path))
 
     @locked
