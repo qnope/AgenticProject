@@ -8,8 +8,14 @@ FUNCTIONAL_DIR = "fonctionnel"
 TECHNICAL_DIR = "technique"
 BACKLOG_DIR = "backlog"
 ARCHIVE_DIR = "archive"  # inside BACKLOG_DIR
-INDEX_FILE = "index.md"  # generated at the top of FUNCTIONAL_DIR and TECHNICAL_DIR
+INDEX_FILE = "index.md"  # generated at the top of FUNCTIONAL_DIR, TECHNICAL_DIR and ART_DIR
 MATRIX_FILE = "matrice.json"
+
+# Optional artistic branch
+ART_DIR = "artistique"
+ART_DIRECTION_FILE = "direction.md"  # these three are inside ART_DIR
+REFERENCES_DIR = "references"
+INVENTORY_DIR = "inventaire"
 
 TECHNICAL_FILE = "technique"  # the only technical document, until it is worth splitting
 
@@ -21,6 +27,7 @@ PRD_HEADINGS = {
     "out_of_scope": "Hors périmètre",
     "constraints": "Contraintes",
     "success_criteria": "Critères de succès",
+    "art_direction": "Intention artistique",
 }
 FUNCTIONAL_HEADINGS = {
     "context": "Contexte",
@@ -38,6 +45,19 @@ TECHNICAL_HEADINGS = {
     "tests": "Tests",
     "decisions": "Décisions",
 }
+ART_DIRECTION_HEADINGS = {
+    "mood": "Ambiance",
+    "references": "Références",
+    "palette": "Palette",
+    "shapes": "Formes et proportions",
+    "lighting": "Lumière et matières",
+    "typography": "Typographie",
+    "animation": "Animation",
+    "sound": "Ambiance sonore",
+    "generation": "Consignes de génération",
+    "forbidden": "Interdits",
+}
+ASSET_HEADINGS = {"assets": "Assets"}
 STORY_HEADINGS = {
     "criteria": "Critères d'acceptation",
     "notes": "Notes techniques",
@@ -48,7 +68,10 @@ STORY_HEADINGS = {
 TECHNICAL_DOMAIN = TECHNICAL_DIR
 TECHNICAL_PREFIX = "TECH"
 
-_RESERVED_DOMAINS = {"index", ARCHIVE_DIR, TECHNICAL_DOMAIN}
+# Stories that make assets.
+ART_DOMAIN = ART_DIR
+
+RESERVED_DOMAINS = ("index", ARCHIVE_DIR, TECHNICAL_DOMAIN, ART_DOMAIN)
 _NAME_RE = re.compile(r"\w[\w-]*")
 
 
@@ -58,7 +81,7 @@ def is_name(value: object) -> bool:
 
 
 def is_functional_domain(value: object) -> bool:
-    return is_name(value) and value.casefold() not in _RESERVED_DOMAINS
+    return is_name(value) and value.casefold() not in RESERVED_DOMAINS
 
 
 def check_name(value: object, what: str) -> None:

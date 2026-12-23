@@ -8,14 +8,25 @@ from pathlib import Path
 
 from . import front_matter
 from .errors import DocumentFormatError
-from .headers import BACKLOG, FUNCTIONAL, PRD, TECHNICAL, header_faults
-from .identifiers import NEED, RULE, kind_of
-from .items import Need, Rule, parse_items
-from .layout import BACKLOG_DIR, FUNCTIONAL_DIR, INDEX_FILE, PRD_FILE, TECHNICAL_DIR
+from .headers import ART_DIRECTION, ASSETS, BACKLOG, FUNCTIONAL, PRD, TECHNICAL, header_faults
+from .identifiers import ASSET, ASSET_PREFIX, NEED, RULE, kind_of
+from .items import Asset, Need, Rule, parse_items
+from .layout import (
+    ART_DIR,
+    ART_DIRECTION_FILE,
+    BACKLOG_DIR,
+    FUNCTIONAL_DIR,
+    INDEX_FILE,
+    INVENTORY_DIR,
+    PRD_FILE,
+    REFERENCES_DIR,
+    TECHNICAL_DIR,
+)
 from .problems import ERROR, CheckProblem
-from .storage import read_text
+from .storage import file_hash, read_text
 
-_LINKS = ("covers", "removes", "depends_on", "started_rules", "approved_needs")
+_LINKS = ("covers", "removes", "depends_on", "started_rules", "approved_needs", "approved_rules")
+_ELEMENTS = {PRD: NEED, FUNCTIONAL: RULE, ASSETS: ASSET}  # what each kind of file defines
 
 
 @dataclass
@@ -27,7 +38,7 @@ class ParsedFile:
     key_lines: dict[str, int] = field(default_factory=dict)
     body: str = ""
     body_line: int = 1
-    items: list = field(default_factory=list)  # Need or Rule
+    items: list = field(default_factory=list)  # Need, Rule or Asset
     broken_ids: set[str] = field(default_factory=set)  # defined by a malformed line or header
     problems: list[CheckProblem] = field(default_factory=list)
 
@@ -82,11 +93,10 @@ def parse_text(text: str, kind: str, path: Path, file: str) -> ParsedFile:
             if not faults:
                 parsed.header = data
                 parsed.broken_ids.clear()
-    if kind in (PRD, FUNCTIONAL):
+    if kind in _ELEMENTS:
         prefix = data.get("prefix") if isinstance(data.get("prefix"), str) else None
-        found = parse_items(
-            parsed.body, NEED if kind == PRD else RULE, parsed.file, parsed.body_line, prefix
-        )
+        prefix = ASSET_PREFIX if kind == ASSETS else prefix
+        found = parse_items(parsed.body, _ELEMENTS[kind], parsed.file, parsed.body_line, prefix)
         parsed.items = found.items
         parsed.broken_ids |= found.broken_ids
         parsed.problems += found.problems
@@ -105,10 +115,24 @@ def document_paths(root: Path, kind: str) -> list[Path]:
         paths = [root / PRD_FILE]
     elif kind == TECHNICAL:
         paths = list((root / TECHNICAL_DIR).glob("*.md"))
+    elif kind == ART_DIRECTION:
+        paths = [root / ART_DIR / ART_DIRECTION_FILE]
+    elif kind == ASSETS:
+        paths = list((root / ART_DIR / INVENTORY_DIR).glob("*.md"))
     else:
         paths = list((root / (FUNCTIONAL_DIR if kind == FUNCTIONAL else BACKLOG_DIR)).rglob("*.md"))
     generated = {root / FUNCTIONAL_DIR / INDEX_FILE, root / TECHNICAL_DIR / INDEX_FILE}
     return sorted(p for p in paths if p.is_file() and p not in generated)
+
+
+def reference_paths(root: Path) -> list[Path]:
+    """Images and sounds of reference, without the hidden files of the system."""
+    base = root / ART_DIR / REFERENCES_DIR
+    return sorted(
+        p
+        for p in base.rglob("*")
+        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(base).parts)
+    )
 
 
 class Snapshot:
@@ -133,13 +157,33 @@ class Snapshot:
         return self._files(TECHNICAL)
 
     @cached_property
+    def direction(self) -> ParsedFile | None:
+        return next(iter(self._files(ART_DIRECTION)), None)
+
+    @cached_property
+    def inventories(self) -> list[ParsedFile]:
+        return self._files(ASSETS)
+
+    @cached_property
+    def references(self) -> dict[str, str]:
+        """Fingerprint of each reference file, by its path in the references folder."""
+        base = self.root / ART_DIR / REFERENCES_DIR
+        paths = reference_paths(self.root)
+        return {p.relative_to(base).as_posix(): file_hash(p)[:12] for p in paths}
+
+    @property
+    def art(self) -> list[ParsedFile]:
+        """Documents of the artistic branch, none if the project does without it."""
+        return ([self.direction] if self.direction else []) + self.inventories
+
+    @cached_property
     def stories(self) -> list[ParsedFile]:
         return self._files(BACKLOG)
 
     @property
     def files(self) -> list[ParsedFile]:
         prd = [self.prd] if self.prd else []
-        return prd + self.functional + self.technical + self.stories
+        return prd + self.functional + self.technical + self.art + self.stories
 
     @cached_property
     def needs(self) -> dict[str, Need]:
@@ -149,6 +193,10 @@ class Snapshot:
     @cached_property
     def rules(self) -> dict[str, Rule]:
         return _first_by_id(r for f in self.functional for r in f.items)
+
+    @cached_property
+    def assets(self) -> dict[str, Asset]:
+        return _first_by_id(a for f in self.inventories for a in f.items)
 
     @property
     def used_ids(self) -> set[str]:

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Union
 
+from .art_documents import write_art_object
+from .art_objects import ArtDirectionDoc, AssetDoc
 from .composition import default_title
 from .documents import (
     Document,
@@ -22,12 +24,14 @@ from .story_writing import create_story, rewrite_story
 if TYPE_CHECKING:
     from .project import Project
 
-ProjectObject = Union[PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc]
+ProjectObject = Union[PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc, ArtDirectionDoc, AssetDoc]
 
 
 def write_object(project: Project, content: ProjectObject) -> Document | UserStory:
     if isinstance(content, StoryDoc):
         return _write_story(project, content)
+    if isinstance(content, (ArtDirectionDoc, AssetDoc)):
+        return write_art_object(project, content)
     if isinstance(content, TechnicalDoc):
         if not any(getattr(content, name) is not None for name in content.HEADINGS):
             raise ValueError("a technical document needs at least one section")

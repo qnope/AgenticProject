@@ -1,3 +1,4 @@
+from .art_objects import ArtDirectionDoc, AssetDoc
 from .errors import (
     CyclicDependencyError,
     DocumentFormatError,
@@ -7,7 +8,7 @@ from .errors import (
     UnknownIdentifierError,
     WorkflowError,
 )
-from .items import Need, Rule
+from .items import Asset, Need, Rule
 from .objects import FunctionalDoc, PrdDoc, StoryDoc, TechnicalDoc
 from .problems import CheckProblem
 from .project import Project, create_or_get_project, projects_root
@@ -16,6 +17,9 @@ from .task import DONE, Task
 
 __all__ = [
     "DONE",
+    "ArtDirectionDoc",
+    "Asset",
+    "AssetDoc",
     "CheckProblem",
     "CyclicDependencyError",
     "DocumentFormatError",

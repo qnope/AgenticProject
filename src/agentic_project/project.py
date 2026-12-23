@@ -8,6 +8,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 
 from . import documents, stories
+from .art_project import ArtBranch
 from .check import STAGE_ALL, check
 from .documents import Document, ElementsDocument, FunctionalDocument
 from .elements import Elements
@@ -43,7 +44,7 @@ def projects_root() -> Path:
     return Path(env).expanduser() if env else Path.home() / "AgenticProjects"
 
 
-class Project:
+class Project(ArtBranch):
     """A handle on a project directory.
 
     The handle holds no state of its own: every read goes to `project.json`
@@ -184,7 +185,7 @@ class Project:
     # Everything below reads and writes Markdown files only, never project.json.
     @locked
     def write(self, content: ProjectObject) -> Document | UserStory:
-        """Save a PrdDoc, FunctionalDoc, TechnicalDoc or StoryDoc in its file.
+        """Save a PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc... in its file.
 
         A document is created or replaced, and becomes a draft. A story without
         an `id` is created; with one, it is replaced, provided that nobody is

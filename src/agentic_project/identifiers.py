@@ -1,12 +1,14 @@
-"""Syntax of the identifiers linking documents: PRD-03, PROP-04, PROP-S12."""
+"""Syntax of the identifiers linking documents: PRD-03, PROP-04, ART-12, PROP-S12."""
 from __future__ import annotations
 
 import re
 
 NEED_PREFIX = "PRD"
+ASSET_PREFIX = "ART"  # of the assets, and of the stories that make them
 
 NEED = "need"
 RULE = "rule"
+ASSET = "asset"
 STORY = "story"
 
 _PREFIX = r"[A-Z][A-Z0-9]*"
@@ -22,13 +24,13 @@ def is_prefix(value: object) -> bool:
 
 
 def kind_of(identifier: object) -> str | None:
-    """NEED, RULE or STORY, or None when this is not an identifier."""
+    """NEED, RULE, ASSET or STORY, or None when this is not an identifier."""
     match = _ID_RE.fullmatch(identifier) if isinstance(identifier, str) else None
     if match is None:
         return None
     if match[2]:
         return STORY
-    return NEED if match[1] == NEED_PREFIX else RULE
+    return {NEED_PREFIX: NEED, ASSET_PREFIX: ASSET}.get(match[1], RULE)
 
 
 def prefix_of(identifier: str) -> str:

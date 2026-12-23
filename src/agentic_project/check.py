@@ -37,7 +37,7 @@ def check(snapshot: Snapshot, stage: str = STAGE_ALL) -> list[CheckProblem]:
 
     problems = [p for f in files for p in f.problems]
     problems += snapshot.duplicates(files)
-    problems += [p for f in files for p in outdated_approval(f, snapshot.needs)]
+    problems += [p for f in files for p in outdated_approval(f, snapshot)]
     for run in checks:
         problems += run(snapshot)
     order = {f.file: i for i, f in enumerate(files)}

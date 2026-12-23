@@ -4,13 +4,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from reprlib import repr as short_repr
 
-from .identifiers import NEED_PREFIX, STORY, is_prefix, kind_of
-from .layout import TECHNICAL_PREFIX, is_functional_domain
+from .identifiers import ASSET_PREFIX, NEED_PREFIX, STORY, is_prefix, kind_of
+from .layout import RESERVED_DOMAINS, TECHNICAL_PREFIX, is_functional_domain
 
 # Kinds of files
 PRD = "prd"
 FUNCTIONAL = "functional"
 TECHNICAL = "technical"
+ART_DIRECTION = "art_direction"
+ASSETS = "assets"
 BACKLOG = "story"
 
 # Document statuses
@@ -65,23 +67,37 @@ def _story_id(value: object) -> str | None:
 
 
 def _domain(value: object) -> str | None:
-    return None if is_functional_domain(value) else "a domain name that is not reserved"
+    if is_functional_domain(value):
+        return None
+    return f"a domain name that is not reserved ({', '.join(RESERVED_DOMAINS)} are)"
+
+
+def _named_fingerprints(value: object) -> str | None:
+    ok = isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    )
+    return None if ok else "a fingerprint for each file"
+
+
+_RESERVED_PREFIXES = (NEED_PREFIX, TECHNICAL_PREFIX, ASSET_PREFIX)
 
 
 def is_functional_prefix(value: object) -> bool:
-    return is_prefix(value) and value not in (NEED_PREFIX, TECHNICAL_PREFIX)
+    return is_prefix(value) and value not in _RESERVED_PREFIXES
 
 
 def _prefix(value: object) -> str | None:
     if is_functional_prefix(value):
         return None
-    return f"capital letters and digits, other than {NEED_PREFIX} and {TECHNICAL_PREFIX}"
+    return f"capital letters and digits, other than the reserved {', '.join(_RESERVED_PREFIXES)}"
 
 
 _REQUIRED: dict[str, dict[str, _Check]] = {
     PRD: {"status": _one_of(DRAFT, APPROVED)},
     FUNCTIONAL: {"domain": _domain, "prefix": _prefix, "status": _one_of(DRAFT, APPROVED)},
     TECHNICAL: {"status": _one_of(DRAFT, APPROVED)},
+    ART_DIRECTION: {"status": _one_of(DRAFT, APPROVED)},
+    ASSETS: {"status": _one_of(DRAFT, APPROVED)},
     BACKLOG: {
         "id": _story_id,
         "title": _title,
@@ -95,6 +111,12 @@ _OPTIONAL: dict[str, dict[str, _Check]] = {
     PRD: {"approved_body": _text},
     FUNCTIONAL: {"approved_body": _text, "approved_needs": _fingerprints},
     TECHNICAL: {"approved_body": _text},
+    ART_DIRECTION: {"approved_body": _text, "approved_references": _named_fingerprints},
+    ASSETS: {
+        "approved_body": _text,
+        "approved_needs": _fingerprints,
+        "approved_rules": _fingerprints,
+    },
     BACKLOG: {
         "covers": _identifiers,
         "removes": _identifiers,

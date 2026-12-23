@@ -1,6 +1,7 @@
 """Schema validation and file helpers shared by Project and Task."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
@@ -64,9 +65,22 @@ def read_text(path: Path) -> str:
     return path.read_bytes().decode("utf-8")
 
 
+def file_hash(path: Path) -> str:
+    """SHA-256 of a file of any size."""
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def write_atomic(path: Path, text: str) -> None:
     """Durably replace `path` with `text` (UTF-8, newlines written as given)."""
-    data = text.encode("utf-8")
+    write_bytes_atomic(path, text.encode("utf-8"))
+
+
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Durably replace `path` with `data`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     # os.open with 0o666 lets the umask apply, unlike mkstemp's fixed 0o600.
