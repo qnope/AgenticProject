@@ -305,6 +305,7 @@ class Project(ArtBranch):
         criteria: Sequence[str] = (),
         notes: Content | None = None,
         out_of_scope: Content | None = None,
+        uses: Iterable[str] = (),
     ) -> UserStory:
         """Create the next story of `domain`.
 
@@ -313,10 +314,14 @@ class Project(ArtBranch):
 
         A technical story that belongs to no functional domain goes to the
         reserved domain "technique" and is numbered TECH-S01, TECH-S02...
+
+        A story of the kind "asset" makes the assets of `covers`. It goes to the
+        reserved domain "artistique" and is numbered ART-S01, ART-S02... Other
+        stories cite in `uses` the assets that their code shows or plays.
         """
         return create_story(
             self, domain, title, body, covers, removes, depends_on, touches, kind,
-            criteria, notes, out_of_scope,
+            criteria, notes, out_of_scope, uses,
         )
 
     # -- document chain: control ---------------------------------------------

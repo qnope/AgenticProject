@@ -16,6 +16,8 @@ ART_DIR = "artistique"
 ART_DIRECTION_FILE = "direction.md"  # these three are inside ART_DIR
 REFERENCES_DIR = "references"
 INVENTORY_DIR = "inventaire"
+ASSETS_DIR = "assets"
+MANIFEST_FILE = "manifeste.json"  # generated, inside ASSETS_DIR
 
 TECHNICAL_FILE = "technique"  # the only technical document, until it is worth splitting
 

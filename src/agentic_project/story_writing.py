@@ -6,24 +6,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import front_matter
-from .approval import require_approved
+from .approval import require_approved, require_approved_direction
 from .composition import story_body
 from .errors import CyclicDependencyError, UnknownIdentifierError, WorkflowError
 from .headers import (
+    ASSET_STORY,
     BACKLOG,
     FAILED,
     FEATURE_STORY,
     IN_PROGRESS,
+    STORY_KINDS,
     TECHNICAL_STORY,
     TODO,
     header_faults,
 )
-from .identifiers import next_identifier
-from .layout import BACKLOG_DIR, TECHNICAL_DOMAIN, TECHNICAL_PREFIX, markdown_name
+from .identifiers import ASSET_PREFIX, next_identifier
+from .layout import ART_DOMAIN, BACKLOG_DIR, TECHNICAL_DOMAIN, TECHNICAL_PREFIX, markdown_name
 from .markdown import Content
 from .snapshot import ParsedFile, Snapshot, require_valid
 from .storage import write_atomic
-from .stories import UserStory, check_rules, story_files
+from .stories import UserStory, story_files
+from .story_links import check_links, cited_assets
 
 if TYPE_CHECKING:
     from .project import Project
@@ -42,8 +45,9 @@ def create_story(
     criteria: Sequence[str],
     notes: Content | None,
     out_of_scope: Content | None,
+    uses: Iterable[str],
 ) -> UserStory:
-    links = _links(covers, removes, depends_on, touches)
+    links = _links(covers, removes, depends_on, touches, uses)
     body = story_body(body, criteria, notes, out_of_scope)
     front_matter.check_body(body)
     snapshot = Snapshot(project.path)
@@ -63,6 +67,7 @@ def rewrite_story(
     depends_on: Iterable[str],
     touches: Iterable[str],
     kind: str,
+    uses: Iterable[str],
 ) -> UserStory:
     """Replace a story nobody is working on; its status does not change."""
     parsed = story._parsed()
@@ -70,51 +75,63 @@ def rewrite_story(
     if status not in (TODO, FAILED):
         advice = "call fail() first" if status == IN_PROGRESS else "create a new story"
         raise WorkflowError(f"Cannot rewrite {story.id}: it is {status}, {advice}")
-    links = _links(covers, removes, depends_on, touches)
+    links = _links(covers, removes, depends_on, touches, uses)
     front_matter.check_body(body)
     snapshot = Snapshot(story._project.path)
     _check(snapshot, story.domain, kind, links)
     _refuse_cycle(story_files(snapshot), story.id, links["depends_on"])
-    _write(parsed.path, {**parsed.header, "title": title, "kind": kind, **links}, body)
+    header = {key: value for key, value in parsed.header.items() if key != "uses"}
+    _write(parsed.path, {**header, "title": title, "kind": kind, **links}, body)
     return story
 
 
-def _links(covers, removes, depends_on, touches) -> dict[str, list[str]]:
-    return {
+def _links(covers, removes, depends_on, touches, uses) -> dict[str, list[str]]:
+    links = {
         "covers": _unique(covers, "covers"),
         "removes": _unique(removes, "removes"),
         "depends_on": _unique(depends_on, "depends_on"),
         "touches": [markdown_name(t) for t in _unique(touches, "touches")],
     }
+    # Left out when empty: most projects have no assets.
+    return {**links, "uses": used} if (used := _unique(uses, "uses")) else links
 
 
 def _check(snapshot: Snapshot, domain: str, kind: str, links: dict[str, list[str]]) -> str:
     """Refuse a story with wrong links or unapproved documents; return its prefix."""
-    if kind not in (FEATURE_STORY, TECHNICAL_STORY):
+    if kind not in STORY_KINDS:
         raise ValueError(f"Invalid story kind: {kind!r}")
     rules = links["covers"] + links["removes"]
     if kind == FEATURE_STORY and not rules:
         raise ValueError("A feature story must cite at least one rule in covers or removes")
+    if (kind == ASSET_STORY) != (domain == ART_DOMAIN):
+        raise ValueError(f"Asset stories, and only them, belong to the domain {ART_DOMAIN!r}")
     require_valid(snapshot.functional)
     stories = story_files(snapshot)
     docs = [d for d in snapshot.functional if d.header["domain"] == domain]
-    if docs:
+    if kind == ASSET_STORY:
+        prefix = ASSET_PREFIX
+    elif docs:
         prefix = docs[0].header["prefix"]
     elif kind == TECHNICAL_STORY and domain == TECHNICAL_DOMAIN:
         prefix = TECHNICAL_PREFIX
     else:
         raise WorkflowError(f"Cannot write a story: no functional document for {domain!r}")
 
-    check_rules(snapshot, links["covers"], links["removes"])
+    check_links(snapshot, {"kind": kind, **links})
     if unknown := [d for d in links["depends_on"] if d not in stories]:
         raise UnknownIdentifierError(f"No such story: {', '.join(unknown)}")
     if not snapshot.technical:
         raise WorkflowError("Cannot write a story: the project has no technical document")
     # A cited rule may belong to another domain: its document counts too.
-    cited = {snapshot.rules[r].file for r in rules}
+    cited = {snapshot.rules[r].file for r in rules if r in snapshot.rules}
     if kind == FEATURE_STORY:
         cited |= {d.file for d in docs}
     needed = [d for d in snapshot.functional if d.file in cited] + snapshot.technical
+    if kind == ASSET_STORY:
+        require_approved_direction(snapshot, "write an asset story")
+    if assets := cited_assets(links):
+        inventories = {snapshot.assets[a].file for a in assets}
+        needed += [d for d in snapshot.inventories if d.file in inventories]
     require_approved(needed, snapshot, "write a story")
     return prefix
 

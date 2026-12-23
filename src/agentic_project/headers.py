@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from reprlib import repr as short_repr
 
-from .identifiers import ASSET_PREFIX, NEED_PREFIX, STORY, is_prefix, kind_of
+from .identifiers import ASSET_PREFIX, NEED_PREFIX, STORY, is_prefix, kind_of, prefix_of
 from .layout import RESERVED_DOMAINS, TECHNICAL_PREFIX, is_functional_domain
 
 # Kinds of files
@@ -28,6 +28,8 @@ DONE = "done"
 # Story kinds
 FEATURE_STORY = "feature"
 TECHNICAL_STORY = "technical"
+ASSET_STORY = "asset"
+STORY_KINDS = (FEATURE_STORY, TECHNICAL_STORY, ASSET_STORY)
 
 _Check = Callable[[object], "str | None"]  # returns what was expected, or None
 
@@ -101,7 +103,7 @@ _REQUIRED: dict[str, dict[str, _Check]] = {
     BACKLOG: {
         "id": _story_id,
         "title": _title,
-        "kind": _one_of(FEATURE_STORY, TECHNICAL_STORY),
+        "kind": _one_of(*STORY_KINDS),
         "status": _one_of(TODO, IN_PROGRESS, FAILED, DONE),
     },
 }
@@ -122,6 +124,7 @@ _OPTIONAL: dict[str, dict[str, _Check]] = {
         "removes": _identifiers,
         "depends_on": _identifiers,
         "touches": _texts,
+        "uses": _identifiers,
         "started_rules": _fingerprints,
         "last_failure": _text,
     },
@@ -143,4 +146,15 @@ def header_faults(kind: str, data: dict) -> list[tuple[str, str, str]]:
         elif expected := check(value):
             code = "unknown-status" if key == "status" else "malformed-header"
             faults.append((key, code, f"invalid `{key}` {short_repr(value)}, expected {expected}"))
+    if kind == BACKLOG and not {"id", "kind"} & {key for key, _, _ in faults}:
+        if message := _misnumbered(data["id"], data["kind"]):
+            faults.append(("id", "malformed-header", message))
     return faults
+
+
+def _misnumbered(identifier: str, kind: str) -> str | None:
+    if (prefix_of(identifier) == ASSET_PREFIX) == (kind == ASSET_STORY):
+        return None
+    if kind == ASSET_STORY:
+        return f"an asset story is numbered {ASSET_PREFIX}-SNN, not {identifier}"
+    return f"{identifier}: the prefix {ASSET_PREFIX} is reserved for stories of the kind {ASSET_STORY}"

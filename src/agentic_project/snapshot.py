@@ -25,7 +25,9 @@ from .layout import (
 from .problems import ERROR, CheckProblem
 from .storage import file_hash, read_text
 
-_LINKS = ("covers", "removes", "depends_on", "started_rules", "approved_needs", "approved_rules")
+_LINKS = (
+    "covers", "removes", "uses", "depends_on", "started_rules", "approved_needs", "approved_rules",
+)
 _ELEMENTS = {PRD: NEED, FUNCTIONAL: RULE, ASSETS: ASSET}  # what each kind of file defines
 
 

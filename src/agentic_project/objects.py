@@ -53,10 +53,12 @@ class _FileContent:
     HEADINGS: ClassVar[dict[str, str]]  # field name -> heading, in the order of the template
     ELEMENTS: ClassVar[str | None] = None  # field of the needs, rules or assets
     HEADER: ClassVar[tuple[str, ...]] = ("status",)
+    LEFT_OUT_WHEN_EMPTY: ClassVar[tuple[str, ...]] = ()  # keys of the header
 
     def to_markdown(self) -> str:
         """The text of the whole file, header included."""
         header = {key: getattr(self, key) for key in self.HEADER}
+        header = {k: v for k, v in header.items() if v or k not in self.LEFT_OUT_WHEN_EMPTY}
         header.update(self.recorded)
         if faults := header_faults(self.KIND, header):
             raise ValueError("; ".join(message for _, _, message in faults))
@@ -243,18 +245,20 @@ class StoryDoc(_FileContent):
 
     KIND = BACKLOG
     HEADINGS = STORY_HEADINGS
-    HEADER = ("id", "title", "kind", "status", "covers", "removes", "depends_on", "touches")
+    HEADER = ("id", "title", "kind", "status", "covers", "removes", "depends_on", "touches", "uses")
+    LEFT_OUT_WHEN_EMPTY = ("uses",)
 
     title: str
     sentence: str  # "En tant que ..., je veux ..., pour ..."
     criteria: list[str]  # each one testable, error cases included
     notes: Content | None  # data, functions and endpoints concerned
     out_of_scope: Content | None = None  # what the story leaves to another one
-    kind: str = FEATURE_STORY  # or "technical"
-    covers: list[str] = field(default_factory=list)  # rules implemented
-    removes: list[str] = field(default_factory=list)  # obsolete rules whose code is removed
+    kind: str = FEATURE_STORY  # or "technical", or "asset"
+    covers: list[str] = field(default_factory=list)  # rules implemented, or assets made
+    removes: list[str] = field(default_factory=list)  # obsolete rules and assets to remove from the code
     depends_on: list[str] = field(default_factory=list)  # stories
     touches: list[str] = field(default_factory=list)  # technical documents concerned
+    uses: list[str] = field(default_factory=list)  # assets that the code shows or plays
     domain: str | None = None  # needed to create the story, not written in the file
     id: str | None = None  # None: given when the project creates the story
     status: str = TODO
@@ -275,7 +279,7 @@ class StoryDoc(_FileContent):
     @classmethod
     def _read(cls, parsed: ParsedFile) -> dict:
         values = super()._read(parsed)
-        for key in ("covers", "removes", "depends_on", "touches"):
+        for key in ("covers", "removes", "depends_on", "touches", "uses"):
             values[key] = list(values[key] or [])
         values["sentence"] = values["other"].pop("", "")
         criteria = values["criteria"]

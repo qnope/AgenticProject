@@ -65,12 +65,13 @@ def _write_story(project: Project, content: StoryDoc) -> UserStory:
         if content.domain is None:
             raise ValueError("StoryDoc.domain is needed to create a story")
         return create_story(
-            project, content.domain, content.title, content.to_body(), *links, (), None, None
+            project, content.domain, content.title, content.to_body(), *links, (), None, None,
+            content.uses,
         )
     story = get_story(project, content.id)
     if content.domain not in (None, story.domain):
         raise ValueError(f"{content.id} belongs to {story.domain!r}, not to {content.domain!r}")
-    return rewrite_story(story, content.title, content.to_body(), *links)
+    return rewrite_story(story, content.title, content.to_body(), *links, content.uses)
 
 
 def _require(content: ProjectObject, names: tuple[str, ...]) -> None:
