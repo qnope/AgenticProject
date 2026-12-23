@@ -5,10 +5,10 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import front_matter
+from . import acceptance, front_matter
 from .context import story_context
 from .errors import DocumentFormatError, UnknownIdentifierError, WorkflowError
-from .headers import BACKLOG, DONE, FAILED, IN_PROGRESS, TODO
+from .headers import ASSET_STORY, BACKLOG, DONE, FAILED, IN_PROGRESS, TODO
 from .identifiers import ASSET_PREFIX, STORY, kind_of, prefix_of, sort_key
 from .layout import (
     ARCHIVE_DIR,
@@ -179,7 +179,17 @@ class UserStory:
 
     @locked
     def mark_as_done(self) -> None:
-        """in_progress -> done, for good. Refused if a rule or asset changed since `start()`."""
+        """in_progress -> done, for good. Refused if a rule or asset changed since `start()`.
+
+        An asset story needs a pending delivery for each of its assets, which
+        replaces the accepted files. Call this again after an interruption.
+        """
+        root = self._project.path
+        parsed = self._parsed()
+        is_asset_story = parsed.header["kind"] == ASSET_STORY
+        if is_asset_story and parsed.header["status"] == DONE and acceptance.leftovers(root, parsed):
+            acceptance.clear(root, parsed)
+            return
         parsed = self._require(IN_PROGRESS, "finish")
         snapshot = Snapshot(self._project.path)
         check_links(snapshot, parsed.header)
@@ -192,7 +202,11 @@ class UserStory:
                 f"Cannot finish {self._id}: changed since it was started: {', '.join(changed)}. "
                 "Call fail(), reset() and start() to work on the current version"
             )
+        if is_asset_story:
+            acceptance.install(snapshot, parsed)
         self._write(parsed, status=DONE, last_failure=None)
+        if is_asset_story:
+            acceptance.clear(root, parsed)
 
     @locked
     def archive(self) -> None:

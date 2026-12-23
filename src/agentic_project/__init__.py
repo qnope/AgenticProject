@@ -1,5 +1,6 @@
 from .art_objects import ArtDirectionDoc, AssetDoc
 from .errors import (
+    AssetRejectedError,
     CyclicDependencyError,
     DocumentFormatError,
     InvalidProjectError,
@@ -20,6 +21,7 @@ __all__ = [
     "ArtDirectionDoc",
     "Asset",
     "AssetDoc",
+    "AssetRejectedError",
     "CheckProblem",
     "CyclicDependencyError",
     "DocumentFormatError",

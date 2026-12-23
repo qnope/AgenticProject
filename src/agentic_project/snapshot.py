@@ -14,6 +14,7 @@ from .items import Asset, Need, Rule, parse_items
 from .layout import (
     ART_DIR,
     ART_DIRECTION_FILE,
+    ASSETS_DIR,
     BACKLOG_DIR,
     FUNCTIONAL_DIR,
     INDEX_FILE,
@@ -212,6 +213,8 @@ class Snapshot:
                 used.update(getattr(item, "sources", ()))
             for key in _LINKS:
                 used.update((parsed.header or {}).get(key, ()))
+        # Files outlive an inventory deleted by hand.
+        used.update(p.name for p in (self.root / ASSETS_DIR).glob("**/ART-*") if kind_of(p.name))
         return used
 
     def duplicates(self, files: list[ParsedFile] | None = None) -> Iterator[CheckProblem]:

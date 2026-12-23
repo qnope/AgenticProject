@@ -26,3 +26,36 @@ def with_assets(assets=(PAWN, DICE)):
     project = with_direction()
     project.write_asset_doc("plateau", list(assets)).approve()
     return project
+
+
+def asset_story(project, covers=("ART-01",), **kw):
+    """An asset story, started."""
+    story = project.create_story("artistique", "Assets", "Les faire.", covers, kind="asset", **kw)
+    story.start()
+    return story
+
+
+def deliver(project, identifier, files, **kw):
+    """Deliver files given by their content, a single one or one for each variant."""
+    folder = project.path.parent / "generated"
+    folder.mkdir(exist_ok=True)
+
+    def save(name, data):
+        path = folder / name
+        path.write_bytes(data)
+        return path
+
+    if isinstance(files, dict):
+        paths = {variant: save(f"{variant}.bin", data) for variant, data in files.items()}
+    else:
+        paths = save("file.bin", files)
+    kw = {"origin": "generated", "license": "CC0", **kw}
+    return project.deliver_asset(identifier, paths, **kw)
+
+
+def make(project, identifier, files):
+    """A whole asset story, up to the acceptance."""
+    story = asset_story(project, [identifier])
+    deliver(project, identifier, files)
+    story.mark_as_done()
+    return story

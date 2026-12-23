@@ -17,7 +17,12 @@ ART_DIRECTION_FILE = "direction.md"  # these three are inside ART_DIR
 REFERENCES_DIR = "references"
 INVENTORY_DIR = "inventaire"
 ASSETS_DIR = "assets"
-MANIFEST_FILE = "manifeste.json"  # generated, inside ASSETS_DIR
+MANIFEST_FILE = "manifeste.json"  # generated; these four are inside ASSETS_DIR
+PLACEHOLDERS_DIR = "provisoires"  # generated
+PENDING_DIR = "en_attente"  # delivered, not accepted yet
+RECORD_FILE = "fiche.md"  # inside the folder of each delivered or accepted asset
+
+DEFAULT_VARIANT = "default"  # name of the only file of an asset without variants
 
 TECHNICAL_FILE = "technique"  # the only technical document, until it is worth splitting
 

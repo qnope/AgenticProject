@@ -1,11 +1,13 @@
 """What the YAML header of each kind of file must contain."""
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from reprlib import repr as short_repr
 
-from .identifiers import ASSET_PREFIX, NEED_PREFIX, STORY, is_prefix, kind_of, prefix_of
-from .layout import RESERVED_DOMAINS, TECHNICAL_PREFIX, is_functional_domain
+from . import specification
+from .identifiers import ASSET, ASSET_PREFIX, NEED_PREFIX, STORY, is_prefix, kind_of, prefix_of
+from .layout import RESERVED_DOMAINS, TECHNICAL_PREFIX, is_functional_domain, is_name
 
 # Kinds of files
 PRD = "prd"
@@ -13,11 +15,15 @@ FUNCTIONAL = "functional"
 TECHNICAL = "technical"
 ART_DIRECTION = "art_direction"
 ASSETS = "assets"
+RECORD = "record"  # how the files of an asset were made
 BACKLOG = "story"
 
 # Document statuses
 DRAFT = "draft"
 APPROVED = "approved"
+
+# Where the files of an asset come from
+ORIGINS = ("generated", "made", "licensed")
 
 # Story statuses
 TODO = "todo"
@@ -64,6 +70,44 @@ def _fingerprints(value: object) -> str | None:
     return None if ok else "a fingerprint for each identifier"
 
 
+def _asset_id(value: object) -> str | None:
+    return None if kind_of(value) == ASSET else "an asset identifier, like ART-12"
+
+
+_FILE_FORMATS = {f for formats in specification.FORMATS.values() for f in formats}
+
+
+def _files(value: object) -> str | None:
+    """The names are checked too, since files are read and copied by these names."""
+
+    def is_file(variant: object, entry: object) -> bool:
+        if not is_name(variant) or not isinstance(entry, dict) or set(entry) != {"name", "sha256"}:
+            return False
+        name, digest = entry["name"], entry["sha256"]
+        return (
+            isinstance(name, str)
+            and name in {f"{variant}.{extension}" for extension in _FILE_FORMATS}
+            and isinstance(digest, str)
+            and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        )
+
+    ok = isinstance(value, dict) and value and all(is_file(k, v) for k, v in value.items())
+    return None if ok else "for each variant, `name: VARIANT.FORMAT` and its `sha256`"
+
+
+def _properties(value: object) -> str | None:
+    try:
+        specification.from_values(value)
+    except (TypeError, ValueError) as e:
+        return f"a specification: {e}"
+    return None
+
+
+def _seed(value: object) -> str | None:
+    ok = isinstance(value, (int, str)) and not isinstance(value, bool)
+    return None if ok else "a number or a text"
+
+
 def _story_id(value: object) -> str | None:
     return None if kind_of(value) == STORY else "a story identifier, like PROP-S12"
 
@@ -106,6 +150,16 @@ _REQUIRED: dict[str, dict[str, _Check]] = {
         "kind": _one_of(*STORY_KINDS),
         "status": _one_of(TODO, IN_PROGRESS, FAILED, DONE),
     },
+    RECORD: {
+        "id": _asset_id,
+        "story": _story_id,
+        "files": _files,
+        "properties": _properties,  # the specification itself, `spec` is its fingerprint
+        "spec": _text,
+        "direction": _text,
+        "origin": _one_of(*ORIGINS),
+        "license": _title,
+    },
 }
 
 # `approved_*` and `started_rules` are the fingerprints recorded by the library.
@@ -128,6 +182,7 @@ _OPTIONAL: dict[str, dict[str, _Check]] = {
         "started_rules": _fingerprints,
         "last_failure": _text,
     },
+    RECORD: {"tool": _title, "model": _title, "seed": _seed},
 }
 
 

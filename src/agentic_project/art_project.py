@@ -5,11 +5,12 @@ from collections.abc import Mapping
 
 from . import art_documents
 from .art_documents import ArtDirection, AssetDocument
+from .delivery import Files, deliver_asset
 from .elements import Elements
 from .errors import UnknownIdentifierError
-from .items import Asset
 from .locking import locked
 from .markdown import Content
+from .project_asset import ProjectAsset
 from .snapshot import Snapshot, require_valid
 
 
@@ -51,15 +52,38 @@ class ArtBranch:
 
     @property
     @locked
-    def assets(self) -> list[Asset]:
+    def assets(self) -> list[ProjectAsset]:
         """All assets, obsolete ones included. Raises if an inventory is malformed."""
         files = Snapshot(self.path).inventories
         require_valid(files)
-        return [asset for parsed in files for asset in parsed.items]
+        return [ProjectAsset.of(self, asset) for parsed in files for asset in parsed.items]
 
     @locked
-    def asset(self, identifier: str) -> Asset:
+    def asset(self, identifier: str) -> ProjectAsset:
         found = next((a for a in self.assets if a.id == identifier), None)
         if found is None:
             raise UnknownIdentifierError(f"No asset {identifier}")
         return found
+
+    @locked
+    def deliver_asset(
+        self,
+        identifier: str,
+        files: Files,
+        *,
+        origin: str,
+        license: str,
+        tool: str | None = None,
+        model: str | None = None,
+        seed: int | str | None = None,
+        prompt: str | None = None,
+    ) -> ProjectAsset:
+        """Hand over the files of an asset that a story in progress covers.
+
+        `files` is a path, or a dictionary from variant to path. `origin` is
+        "generated", "made" or "licensed". Raises AssetRejectedError, with every
+        reason, if the files do not respect the specification. Otherwise they
+        are copied and wait for a review: see `asset.pending_files`.
+        """
+        deliver_asset(self, identifier, files, origin, license, tool, model, seed, prompt)
+        return self.asset(identifier)
