@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Union
 
+from .art_documents import write_art_object
+from .art_objects import ArtDirectionDoc, AssetDoc
 from .composition import default_title
 from .documents import (
     Document,
@@ -22,12 +24,14 @@ from .story_writing import create_story, rewrite_story
 if TYPE_CHECKING:
     from .project import Project
 
-ProjectObject = Union[PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc]
+ProjectObject = Union[PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc, ArtDirectionDoc, AssetDoc]
 
 
 def write_object(project: Project, content: ProjectObject) -> Document | UserStory:
     if isinstance(content, StoryDoc):
         return _write_story(project, content)
+    if isinstance(content, (ArtDirectionDoc, AssetDoc)):
+        return write_art_object(project, content)
     if isinstance(content, TechnicalDoc):
         if not any(getattr(content, name) is not None for name in content.HEADINGS):
             raise ValueError("a technical document needs at least one section")
@@ -61,12 +65,13 @@ def _write_story(project: Project, content: StoryDoc) -> UserStory:
         if content.domain is None:
             raise ValueError("StoryDoc.domain is needed to create a story")
         return create_story(
-            project, content.domain, content.title, content.to_body(), *links, (), None, None
+            project, content.domain, content.title, content.to_body(), *links, (), None, None,
+            content.uses,
         )
     story = get_story(project, content.id)
     if content.domain not in (None, story.domain):
         raise ValueError(f"{content.id} belongs to {story.domain!r}, not to {content.domain!r}")
-    return rewrite_story(story, content.title, content.to_body(), *links)
+    return rewrite_story(story, content.title, content.to_body(), *links, content.uses)
 
 
 def _require(content: ProjectObject, names: tuple[str, ...]) -> None:

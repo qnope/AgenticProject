@@ -39,7 +39,7 @@ from .snapshot import ParsedFile, parse_text, require_valid
 
 @dataclass(kw_only=True)
 class _FileContent:
-    """What the four classes share. A section that is None is absent from the file."""
+    """What all the classes share. A section that is None is absent from the file."""
 
     status: str = DRAFT
     # Sections that the class does not know, by heading. "" is the text under the title.
@@ -51,12 +51,14 @@ class _FileContent:
 
     KIND: ClassVar[str]
     HEADINGS: ClassVar[dict[str, str]]  # field name -> heading, in the order of the template
-    ELEMENTS: ClassVar[str | None] = None  # field of the needs or rules
+    ELEMENTS: ClassVar[str | None] = None  # field of the needs, rules or assets
     HEADER: ClassVar[tuple[str, ...]] = ("status",)
+    LEFT_OUT_WHEN_EMPTY: ClassVar[tuple[str, ...]] = ()  # keys of the header
 
     def to_markdown(self) -> str:
         """The text of the whole file, header included."""
         header = {key: getattr(self, key) for key in self.HEADER}
+        header = {k: v for k, v in header.items() if v or k not in self.LEFT_OUT_WHEN_EMPTY}
         header.update(self.recorded)
         if faults := header_faults(self.KIND, header):
             raise ValueError("; ".join(message for _, _, message in faults))
@@ -117,6 +119,12 @@ class _FileContent:
                 sections[heading] = getattr(self, name)
         return {**sections, **self.other}
 
+    def _free_body(self, title: str) -> str:
+        """The body of a document made of free sections only."""
+        sections = self._sections()
+        body = markdown.join([markdown.heading(self.title or title, 1), markdown.render(sections)])
+        return self._check(body, [*filter(None, sections)])
+
     def _check(self, body: str, headings: list[str]) -> str:
         """Refuse a text that adds a section, or hides the next ones in a code block."""
         found = [h for level, h in find_headings(body.split("\n")).values() if level == 2]
@@ -129,7 +137,13 @@ class _FileContent:
 
 
 class _WithElements:
-    """Documents that define needs or rules."""
+    """Documents that define needs, rules or assets."""
+
+    ELEMENT_KIND: ClassVar[str]
+
+    def _prefix(self) -> str:
+        """The prefix of the elements' identifiers."""
+        raise NotImplementedError
 
     def to_body(self, reader: ElementReader | None = None, title: str | None = None) -> str:
         """The text below the header.
@@ -137,8 +151,7 @@ class _WithElements:
         Elements without an identifier are numbered by `reader`; without one,
         only the identifiers of this very object are taken into account.
         """
-        prefix = NEED_PREFIX if self.KIND == PRD else self.prefix
-        reader = reader or ElementReader(NEED if self.KIND == PRD else RULE, prefix, {}, set())
+        reader = reader or ElementReader(self.ELEMENT_KIND, self._prefix(), {}, set())
         sections = self._sections()
         title = self.title or title or self._default_title()
         body = elements_body(reader, getattr(self, self.ELEMENTS), title, sections)
@@ -152,6 +165,7 @@ class PrdDoc(_WithElements, _FileContent):
     KIND = PRD
     HEADINGS = PRD_HEADINGS
     ELEMENTS = "needs"
+    ELEMENT_KIND = NEED
 
     problem: Content | None  # why the application exists
     users: Content | None  # who uses it, in which roles
@@ -159,8 +173,13 @@ class PrdDoc(_WithElements, _FileContent):
     out_of_scope: Content | None  # what will not be done
     constraints: Content | None  # platform, language, deadlines, obligations
     success_criteria: Content | None  # how to tell that the application does its job
+    # Mood, references and audience of a project that needs assets
+    art_direction: Content | None = None
     title: str | None = None
     status: str = DRAFT
+
+    def _prefix(self) -> str:
+        return NEED_PREFIX
 
     def _default_title(self) -> str:
         return "PRD"
@@ -173,6 +192,7 @@ class FunctionalDoc(_WithElements, _FileContent):
     KIND = FUNCTIONAL
     HEADINGS = FUNCTIONAL_HEADINGS
     ELEMENTS = "rules"
+    ELEMENT_KIND = RULE
     HEADER = ("domain", "prefix", "status")
 
     domain: str
@@ -185,6 +205,9 @@ class FunctionalDoc(_WithElements, _FileContent):
     name: str | None = None  # file name inside the domain's folder, for a split domain
     title: str | None = None
     status: str = DRAFT
+
+    def _prefix(self) -> str:
+        return self.prefix
 
     def _default_title(self) -> str:
         return default_title(self.name or self.domain)
@@ -213,10 +236,7 @@ class TechnicalDoc(_FileContent):
     status: str = DRAFT
 
     def to_body(self) -> str:
-        sections = self._sections()
-        title = self.title or default_title(self.name.removesuffix(".md"))
-        body = markdown.join([markdown.heading(title, 1), markdown.render(sections)])
-        return self._check(body, [*filter(None, sections)])
+        return self._free_body(default_title(self.name.removesuffix(".md")))
 
 
 @dataclass(kw_only=True)
@@ -225,18 +245,20 @@ class StoryDoc(_FileContent):
 
     KIND = BACKLOG
     HEADINGS = STORY_HEADINGS
-    HEADER = ("id", "title", "kind", "status", "covers", "removes", "depends_on", "touches")
+    HEADER = ("id", "title", "kind", "status", "covers", "removes", "depends_on", "touches", "uses")
+    LEFT_OUT_WHEN_EMPTY = ("uses",)
 
     title: str
     sentence: str  # "En tant que ..., je veux ..., pour ..."
     criteria: list[str]  # each one testable, error cases included
     notes: Content | None  # data, functions and endpoints concerned
     out_of_scope: Content | None = None  # what the story leaves to another one
-    kind: str = FEATURE_STORY  # or "technical"
-    covers: list[str] = field(default_factory=list)  # rules implemented
-    removes: list[str] = field(default_factory=list)  # obsolete rules whose code is removed
+    kind: str = FEATURE_STORY  # or "technical", or "asset"
+    covers: list[str] = field(default_factory=list)  # rules implemented, or assets made
+    removes: list[str] = field(default_factory=list)  # obsolete rules and assets to remove from the code
     depends_on: list[str] = field(default_factory=list)  # stories
     touches: list[str] = field(default_factory=list)  # technical documents concerned
+    uses: list[str] = field(default_factory=list)  # assets that the code shows or plays
     domain: str | None = None  # needed to create the story, not written in the file
     id: str | None = None  # None: given when the project creates the story
     status: str = TODO
@@ -257,7 +279,7 @@ class StoryDoc(_FileContent):
     @classmethod
     def _read(cls, parsed: ParsedFile) -> dict:
         values = super()._read(parsed)
-        for key in ("covers", "removes", "depends_on", "touches"):
+        for key in ("covers", "removes", "depends_on", "touches", "uses"):
             values[key] = list(values[key] or [])
         values["sentence"] = values["other"].pop("", "")
         criteria = values["criteria"]

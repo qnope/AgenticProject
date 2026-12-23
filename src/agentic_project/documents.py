@@ -1,7 +1,7 @@
 """PRD, functional and technical documents: handles, writing and approval."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,7 +11,7 @@ from .composition import default_title, document_body, elements_body, updated_bo
 from .elements import ElementReader, Elements
 from .errors import DocumentFormatError, UnknownIdentifierError, WorkflowError
 from .headers import APPROVED, DRAFT, FUNCTIONAL, PRD, TECHNICAL, is_functional_prefix
-from .identifiers import NEED, NEED_PREFIX, RULE
+from .identifiers import ASSET, NEED, NEED_PREFIX, RULE
 from .items import Rule, parse_items
 from .layout import (
     FUNCTIONAL_DIR,
@@ -84,7 +84,7 @@ class Document:
     @locked
     def is_approved(self) -> bool:
         """Whether the document is approved and nothing it relies on has changed since."""
-        return is_approved(self._parsed(), Snapshot(self._project.path).needs)
+        return is_approved(self._parsed(), Snapshot(self._project.path))
 
     @locked
     def approve(self) -> None:
@@ -97,15 +97,13 @@ class Document:
         duplicates = [p for p in snapshot.duplicates() if p.id in parsed.ids]
         if duplicates:
             raise DocumentFormatError(duplicates)
-        if self._kind == FUNCTIONAL:
-            cited = {s for rule in parsed.items for s in rule.sources}
-            if unknown := sorted(cited - snapshot.needs.keys()):
-                raise UnknownIdentifierError(
-                    f"{parsed.file} cites needs that do not exist: {', '.join(unknown)}"
-                )
+        self._check_links(parsed, snapshot)
         header = {**parsed.header, "status": APPROVED}
-        header.update(approval_fingerprints(parsed, snapshot.needs))
+        header.update(approval_fingerprints(parsed, snapshot))
         write_atomic(self._path, front_matter.render(header) + parsed.body)
+
+    def _check_links(self, parsed: ParsedFile, snapshot: Snapshot) -> None:
+        """Refuse to approve a document that relies on unknown or unapproved elements."""
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Document) and other._path == self._path
@@ -118,7 +116,7 @@ class Document:
 
 
 class ElementsDocument(Document):
-    """A document that defines elements: the PRD, or a functional document."""
+    """A document that defines elements: the PRD, a functional document or an inventory."""
 
     @locked
     def update(self, elements: Elements) -> list[str]:
@@ -130,11 +128,7 @@ class ElementsDocument(Document):
         parsed = self._parsed()
         require_valid([parsed])
         snapshot = Snapshot(self._project.path)
-        if self._kind == PRD:
-            reader = element_reader(snapshot, NEED, NEED_PREFIX)
-        else:
-            require_approved_prd(snapshot, f"update {parsed.file}")
-            reader = element_reader(snapshot, RULE, parsed.header["prefix"])
+        reader = self._reader(parsed, snapshot)
         body = updated_body(parsed, reader, elements)
         updated = [e.id for e in reader.elements]
         own = {i.id for i in parsed.items}
@@ -147,8 +141,19 @@ class ElementsDocument(Document):
             write_atomic(self._path, front_matter.render(header) + body)
         return updated
 
+    def _reader(self, parsed: ParsedFile, snapshot: Snapshot) -> ElementReader:
+        """The reader of new elements. Raises if the document cannot be written now."""
+        return element_reader(snapshot, NEED, NEED_PREFIX)
+
 
 class FunctionalDocument(ElementsDocument):
+    def _reader(self, parsed: ParsedFile, snapshot: Snapshot) -> ElementReader:
+        require_approved_prd(snapshot, f"update {parsed.file}")
+        return element_reader(snapshot, RULE, parsed.header["prefix"])
+
+    def _check_links(self, parsed: ParsedFile, snapshot: Snapshot) -> None:
+        require_known_sources(parsed, snapshot.needs.keys(), "needs")
+
     @property
     def content(self) -> FunctionalDoc:
         file = self._path.relative_to(self._project.path).as_posix()
@@ -176,6 +181,14 @@ class FunctionalDocument(ElementsDocument):
         return parsed.items
 
 
+def require_known_sources(parsed: ParsedFile, known: Collection[str], what: str) -> None:
+    cited = {s for item in parsed.items for s in item.sources}
+    if unknown := sorted(cited - set(known)):
+        raise UnknownIdentifierError(
+            f"{parsed.file} cites {what} that do not exist: {', '.join(unknown)}"
+        )
+
+
 def title_of(parsed: ParsedFile) -> str:
     """The first level-one heading, or the file name without extension."""
     for line in parsed.body.split("\n"):
@@ -190,11 +203,11 @@ def list_documents(project: Project, kind: str) -> list[Document]:
 
 
 def element_reader(snapshot: Snapshot, kind: str, prefix: str) -> ElementReader:
-    existing = snapshot.needs if kind == NEED else snapshot.rules
+    existing = {NEED: snapshot.needs, RULE: snapshot.rules, ASSET: snapshot.assets}[kind]
     return ElementReader(kind, prefix, existing, snapshot.used_ids)
 
 
-def _text_only(title: str | None, sections: Mapping | None = None) -> None:
+def text_only(title: str | None, sections: Mapping | None = None) -> None:
     if title is not None or sections is not None:
         raise ValueError("title and sections cannot be added to a text: put them in it")
 
@@ -207,7 +220,7 @@ def write_prd(
 ) -> ElementsDocument:
     snapshot = Snapshot(project.path)
     if isinstance(needs, str):
-        _text_only(title, sections)
+        text_only(title, sections)
         body = needs
     else:
         reader = element_reader(snapshot, NEED, NEED_PREFIX)
@@ -215,7 +228,7 @@ def write_prd(
         body = elements_body(reader, needs, title, {} if sections is None else sections)
     front_matter.check_body(body)
     kept = parse_items(body, NEED, PRD_FILE)
-    _refuse_lost_ids(snapshot.prd, {i.id for i in kept.items} | kept.broken_ids)
+    refuse_lost_ids(snapshot.prd, {i.id for i in kept.items} | kept.broken_ids)
     path = project.path / PRD_FILE
     write_atomic(path, front_matter.render({"status": DRAFT}) + body)
     return ElementsDocument(project, path, PRD)
@@ -230,7 +243,7 @@ def write_technical_doc(
     if file.casefold() == INDEX_FILE:
         raise ValueError(f"{TECHNICAL_DIR}/{INDEX_FILE} is generated")
     if isinstance(content, str):
-        _text_only(title)
+        text_only(title)
         body = content
     else:
         body = document_body(default_title(name) if title is None else title, content)
@@ -258,7 +271,7 @@ def write_functional_doc(
         check_name(name, "document")
     snapshot = Snapshot(project.path)
     if isinstance(rules, str):
-        _text_only(title, sections)
+        text_only(title, sections)
         body = rules
     else:
         reader = element_reader(snapshot, RULE, prefix)
@@ -285,7 +298,7 @@ def write_functional_doc(
                 f"{parsed.header['domain']!r} with {parsed.header['prefix']!r}"
             )
     found = parse_items(body, RULE, path.name, prefix=prefix)
-    _refuse_lost_ids(replaced, kept | {i.id for i in found.items} | found.broken_ids)
+    refuse_lost_ids(replaced, kept | {i.id for i in found.items} | found.broken_ids)
     header = {"domain": domain, "prefix": prefix, "status": DRAFT}
     write_atomic(path, front_matter.render(header) + body)
     return FunctionalDocument(project, path, FUNCTIONAL)
@@ -300,7 +313,7 @@ def _functional_path(root: Path, domain: str, name: str | None) -> Path:
     return folder / INDEX_FILE if folder.is_dir() and not single.exists() else single
 
 
-def _refuse_lost_ids(replaced: ParsedFile | None, kept: set[str]) -> None:
+def refuse_lost_ids(replaced: ParsedFile | None, kept: set[str]) -> None:
     """An identifier that vanished could be given again to something else."""
     if replaced is None:
         return

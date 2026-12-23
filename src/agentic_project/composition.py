@@ -6,11 +6,18 @@ from collections.abc import Mapping, Sequence
 from . import markdown
 from .elements import ElementReader, Elements
 from .errors import DocumentFormatError
-from .identifiers import NEED
+from .identifiers import ASSET, NEED, RULE
 from .items import Need, definition, parse_items, signature
-from .layout import FUNCTIONAL_HEADINGS, PRD_HEADINGS, STORY_HEADINGS
+from .layout import ASSET_HEADINGS, FUNCTIONAL_HEADINGS, PRD_HEADINGS, STORY_HEADINGS
 from .markdown import Content
 from .snapshot import ParsedFile
+
+# Template of the documents that define each kind of element, and its own section
+_TEMPLATES = {
+    NEED: (PRD_HEADINGS, "needs"),
+    RULE: (FUNCTIONAL_HEADINGS, "rules"),
+    ASSET: (ASSET_HEADINGS, "assets"),
+}
 
 
 def default_title(name: str) -> str:
@@ -28,7 +35,7 @@ def elements_body(
     title: str,
     sections: Mapping[str, Content],
 ) -> str:
-    """A PRD or a functional document.
+    """A PRD, a functional document or an inventory.
 
     The elements come where the document's template puts them: before the first
     section that the template places after them.
@@ -36,7 +43,7 @@ def elements_body(
     if not isinstance(sections, Mapping):
         raise TypeError("sections must be a dictionary from heading to content")
     own = _elements_heading(reader.kind)
-    template = list((PRD_HEADINGS if reader.kind == NEED else FUNCTIONAL_HEADINGS).values())
+    template = list(_TEMPLATES[reader.kind][0].values())
     later = template[template.index(own) + 1 :]
     if own in sections:
         raise ValueError(f"the section {own!r} is generated from the {reader.kind}s")
@@ -108,7 +115,8 @@ def story_body(
 
 
 def _elements_heading(kind: str) -> str:
-    return PRD_HEADINGS["needs"] if kind == NEED else FUNCTIONAL_HEADINGS["rules"]
+    headings, field = _TEMPLATES[kind]
+    return headings[field]
 
 
 def _definitions(elements: list[Need]) -> list[str]:

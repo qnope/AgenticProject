@@ -8,6 +8,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 
 from . import documents, stories
+from .art_project import ArtBranch
 from .check import STAGE_ALL, check
 from .documents import Document, ElementsDocument, FunctionalDocument
 from .elements import Elements
@@ -43,7 +44,7 @@ def projects_root() -> Path:
     return Path(env).expanduser() if env else Path.home() / "AgenticProjects"
 
 
-class Project:
+class Project(ArtBranch):
     """A handle on a project directory.
 
     The handle holds no state of its own: every read goes to `project.json`
@@ -184,7 +185,7 @@ class Project:
     # Everything below reads and writes Markdown files only, never project.json.
     @locked
     def write(self, content: ProjectObject) -> Document | UserStory:
-        """Save a PrdDoc, FunctionalDoc, TechnicalDoc or StoryDoc in its file.
+        """Save a PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc... in its file.
 
         A document is created or replaced, and becomes a draft. A story without
         an `id` is created; with one, it is replaced, provided that nobody is
@@ -304,6 +305,7 @@ class Project:
         criteria: Sequence[str] = (),
         notes: Content | None = None,
         out_of_scope: Content | None = None,
+        uses: Iterable[str] = (),
     ) -> UserStory:
         """Create the next story of `domain`.
 
@@ -312,10 +314,14 @@ class Project:
 
         A technical story that belongs to no functional domain goes to the
         reserved domain "technique" and is numbered TECH-S01, TECH-S02...
+
+        A story of the kind "asset" makes the assets of `covers`. It goes to the
+        reserved domain "artistique" and is numbered ART-S01, ART-S02... Other
+        stories cite in `uses` the assets that their code shows or plays.
         """
         return create_story(
             self, domain, title, body, covers, removes, depends_on, touches, kind,
-            criteria, notes, out_of_scope,
+            criteria, notes, out_of_scope, uses,
         )
 
     # -- document chain: control ---------------------------------------------
@@ -324,26 +330,31 @@ class Project:
         """Every problem found, errors first. Never writes anything.
 
         `stage` limits the control to what must already exist: "prd",
-        "functional" (PRD, functional and technical documents) or "all".
+        "functional" (PRD, functional and technical documents), "art" (the same
+        with the art direction and the inventories) or "all".
         """
         return check(Snapshot(self._path), stage)
 
     @locked
     def matrix(self) -> dict:
-        """Needs with their rules, rules with their stories and coverage."""
+        """Needs with their rules, rules and assets with their stories and coverage."""
         return build_matrix(Snapshot(self._path))
 
     @locked
     def write_matrix(self) -> dict:
-        """Regenerate `matrice.json` and both indexes; returns the matrix."""
+        """Regenerate `matrice.json`, the indexes and, with an artistic branch, the manifest.
+
+        Returns the matrix.
+        """
         return write_matrix(Snapshot(self._path))
 
     @locked
     def impact(self, identifier: str) -> dict:
-        """What depends on a need or a rule, directly or not.
+        """What depends on a need, a rule or an asset, directly or not.
 
         Returns the `documents` citing the need, the `rules` serving it and the
-        `stories` concerned, including those that depend on these stories.
+        `stories` concerned, including those that depend on these stories. With an artistic
+        branch, also the `assets` serving it.
         """
         return impact(Snapshot(self._path), identifier)
 

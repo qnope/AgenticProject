@@ -6,49 +6,16 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import quote
 
+from .asset_matrix import asset_entries, asset_table, assets_serving
+from .branch import has_art
+from .coverage import cites, coverage
 from .documents import title_of
-from .errors import DocumentFormatError, UnknownIdentifierError
-from .headers import DONE
+from .errors import UnknownIdentifierError
 from .identifiers import sort_key
-from .items import Rule
-from .layout import FUNCTIONAL_DIR, INDEX_FILE, MATRIX_FILE, TECHNICAL_DIR
-from .snapshot import ParsedFile, Snapshot, require_valid
+from .layout import ART_DIR, FUNCTIONAL_DIR, INDEX_FILE, MATRIX_FILE, TECHNICAL_DIR
+from .manifest import write_manifest
+from .snapshot import ParsedFile, Snapshot, require_consistent
 from .storage import write_atomic
-
-# Coverage of an active rule
-COVERED = "covered"
-UNCOVERED = "uncovered"
-STALE = "stale"  # only implemented in a former version
-REACTIVATED = "reactivated"  # active again although a done story removed its code
-# Coverage of an obsolete rule
-OBSOLETE = "obsolete"  # nothing left to do
-UNREMOVED = "unremoved"  # implemented, and no story removes it
-
-
-def cites(story: ParsedFile, key: str, identifier: str) -> bool:
-    return story.header is not None and identifier in story.header.get(key, ())
-
-
-def coverage(rule: Rule, stories: Iterable[ParsedFile]) -> str:
-    covering = [s for s in stories if cites(s, "covers", rule.id)]
-    removing = [s for s in stories if cites(s, "removes", rule.id)]
-    done = [s for s in covering if s.header["status"] == DONE]
-    if not rule.is_active:
-        return UNREMOVED if done and not removing else OBSOLETE
-    if any(s.header["status"] == DONE for s in removing):
-        return REACTIVATED
-    if len(done) < len(covering):
-        return COVERED
-    if any(s.header.get("started_rules", {}).get(rule.id) == rule.fingerprint for s in done):
-        return COVERED
-    return STALE if done else UNCOVERED
-
-
-def _require_consistent(snapshot: Snapshot) -> None:
-    """An index built from half-read files would hide elements: refuse instead."""
-    require_valid(snapshot.files)
-    if duplicates := list(snapshot.duplicates()):
-        raise DocumentFormatError(duplicates)
 
 
 def _sorted(identifiers: Iterable[str]) -> list[str]:
@@ -57,9 +24,9 @@ def _sorted(identifiers: Iterable[str]) -> list[str]:
 
 def build_matrix(snapshot: Snapshot) -> dict:
     """Sorted, and free of dates and file paths: moving elements around changes nothing."""
-    _require_consistent(snapshot)
+    require_consistent(snapshot)
     rules, stories = snapshot.rules, snapshot.stories
-    return {
+    matrix = {
         "needs": {
             n: {
                 "status": snapshot.needs[n].status,
@@ -78,17 +45,21 @@ def build_matrix(snapshot: Snapshot) -> dict:
             for r in _sorted(rules)
         },
     }
+    if has_art(snapshot):
+        matrix["assets"] = asset_entries(snapshot)
+    return matrix
 
 
 def write_matrix(snapshot: Snapshot) -> dict:
-    """Regenerate the matrix file and both document indexes."""
+    """Regenerate the matrix file, the document indexes and the manifest of the assets."""
     matrix = build_matrix(snapshot)
+    folders = [(FUNCTIONAL_DIR, snapshot.functional), (TECHNICAL_DIR, snapshot.technical)]
+    if has_art(snapshot):
+        write_manifest(snapshot)  # first: it refuses malformed records
+        folders.append((ART_DIR, snapshot.art))
     text = json.dumps(matrix, indent=2, ensure_ascii=False) + "\n"
     write_atomic(snapshot.root / MATRIX_FILE, text)
-    for folder, files in (
-        (FUNCTIONAL_DIR, snapshot.functional),
-        (TECHNICAL_DIR, snapshot.technical),
-    ):
+    for folder, files in folders:
         base = snapshot.root / folder
         write_atomic(base / INDEX_FILE, _index(base, files))
     return matrix
@@ -127,25 +98,24 @@ def matrix_table(matrix: dict) -> str:
     for rule, entry in matrix["rules"].items():
         if not any(need in matrix["needs"] for need in entry["needs"]):
             add("-", "-", rule)
-    return "\n".join(lines) + "\n"
+    table = "\n".join(lines) + "\n"
+    return f"{table}\n{asset_table(matrix)}" if "assets" in matrix else table
 
 
 def impact(snapshot: Snapshot, identifier: str) -> dict:
-    """What depends on a need or a rule, directly or not."""
-    _require_consistent(snapshot)
-    documents: list[str] = []
+    """What depends on a need, a rule or an asset, directly or not."""
+    require_consistent(snapshot)
+    rules: set[str] = set()
     if identifier in snapshot.needs:
         rules = {r.id for r in snapshot.rules.values() if identifier in r.sources}
-        documents = sorted({snapshot.rules[r].file for r in rules})
-        concerned = rules
-    elif identifier in snapshot.rules:
-        rules, concerned = set(), {identifier}
-    else:
-        raise UnknownIdentifierError(f"No need or rule {identifier}")
+    elif identifier not in snapshot.rules and identifier not in snapshot.assets:
+        raise UnknownIdentifierError(f"No need, rule or asset {identifier}")
+    assets = assets_serving(snapshot, {identifier, *rules})
+    concerned = rules | assets | ({identifier} - snapshot.needs.keys())
     found = {
         s.header["id"]
         for s in snapshot.stories
-        if any(cites(s, key, rule) for rule in concerned for key in ("covers", "removes"))
+        if any(cites(s, key, i) for i in concerned for key in ("covers", "removes", "uses"))
     }
     waiting = list(found)
     while waiting:
@@ -154,4 +124,8 @@ def impact(snapshot: Snapshot, identifier: str) -> dict:
             if cites(story, "depends_on", current) and story.header["id"] not in found:
                 found.add(story.header["id"])
                 waiting.append(story.header["id"])
-    return {"documents": documents, "rules": _sorted(rules), "stories": _sorted(found)}
+    files = {snapshot.rules[r].file for r in rules} | {snapshot.assets[a].file for a in assets}
+    result = {"documents": sorted(files), "rules": _sorted(rules), "stories": _sorted(found)}
+    if has_art(snapshot):
+        result["assets"] = _sorted(assets)
+    return result

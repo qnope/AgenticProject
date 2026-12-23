@@ -5,13 +5,14 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import front_matter
+from . import acceptance, front_matter
 from .context import story_context
 from .errors import DocumentFormatError, UnknownIdentifierError, WorkflowError
-from .headers import BACKLOG, DONE, FAILED, IN_PROGRESS, TODO
-from .identifiers import STORY, kind_of, prefix_of, sort_key
+from .headers import ASSET_STORY, BACKLOG, DONE, FAILED, IN_PROGRESS, TODO
+from .identifiers import ASSET_PREFIX, STORY, kind_of, prefix_of, sort_key
 from .layout import (
     ARCHIVE_DIR,
+    ART_DOMAIN,
     BACKLOG_DIR,
     TECHNICAL_DOMAIN,
     TECHNICAL_PREFIX,
@@ -21,6 +22,7 @@ from .locking import locked
 from .objects import StoryDoc
 from .snapshot import ParsedFile, Snapshot, parse_file, require_valid
 from .storage import read_text, write_atomic
+from .story_links import check_links, covered_elements
 
 if TYPE_CHECKING:
     from .project import Project
@@ -67,6 +69,8 @@ class UserStory:
         prefix = prefix_of(self._id)
         if prefix == TECHNICAL_PREFIX:
             return TECHNICAL_DOMAIN
+        if prefix == ASSET_PREFIX:
+            return ART_DOMAIN
         for doc in Snapshot(self._project.path).functional:
             if doc.header and doc.header["prefix"] == prefix:
                 return doc.header["domain"]
@@ -78,7 +82,7 @@ class UserStory:
 
     @property
     def kind(self) -> str:
-        """`feature` or `technical`."""
+        """`feature`, `technical` or `asset`."""
         return self._get("kind")
 
     @property
@@ -88,13 +92,18 @@ class UserStory:
 
     @property
     def covers(self) -> list[str]:
-        """Rules this story implements."""
+        """Rules this story implements, or assets it makes."""
         return self._get("covers") or []
 
     @property
     def removes(self) -> list[str]:
-        """Obsolete rules whose code this story removes."""
+        """Obsolete rules and assets that this story removes from the code."""
         return self._get("removes") or []
+
+    @property
+    def uses(self) -> list[str]:
+        """Assets that the code of this story shows or plays."""
+        return self._get("uses") or []
 
     @property
     def depends_on(self) -> list[str]:
@@ -143,18 +152,17 @@ class UserStory:
     # -- life cycle ----------------------------------------------------------
     @locked
     def start(self) -> None:
-        """todo -> in_progress, recording the version of the rules being implemented."""
+        """todo -> in_progress, recording the version of the rules or assets concerned."""
         parsed = self._require(TODO, "start")
         snapshot = Snapshot(self._project.path)
-        require_valid(snapshot.functional)
         stories = story_files(snapshot)
         waiting = [d for d in parsed.header.get("depends_on", ()) if not _is_done(stories.get(d))]
         if waiting:
             raise WorkflowError(f"Cannot start {self._id}: not done yet: {', '.join(waiting)}")
-        covers = parsed.header.get("covers", [])
-        check_rules(snapshot, covers, parsed.header.get("removes", []))
-        rules = {rule: snapshot.rules[rule].fingerprint for rule in covers}
-        self._write(parsed, status=IN_PROGRESS, started_rules=rules)
+        check_links(snapshot, parsed.header)
+        elements = covered_elements(snapshot, parsed.header)
+        started = {i: elements[i].fingerprint for i in parsed.header.get("covers", [])}
+        self._write(parsed, status=IN_PROGRESS, started_rules=started)
 
     @locked
     def fail(self, reason: str) -> None:
@@ -171,20 +179,34 @@ class UserStory:
 
     @locked
     def mark_as_done(self) -> None:
-        """in_progress -> done, for good. Refused if a rule has changed since `start()`."""
+        """in_progress -> done, for good. Refused if a rule or asset changed since `start()`.
+
+        An asset story needs a pending delivery for each of its assets, which
+        replaces the accepted files. Call this again after an interruption.
+        """
+        root = self._project.path
+        parsed = self._parsed()
+        is_asset_story = parsed.header["kind"] == ASSET_STORY
+        if is_asset_story and parsed.header["status"] == DONE and acceptance.leftovers(root, parsed):
+            acceptance.clear(root, parsed)
+            return
         parsed = self._require(IN_PROGRESS, "finish")
         snapshot = Snapshot(self._project.path)
-        require_valid(snapshot.functional)
+        check_links(snapshot, parsed.header)
+        elements = covered_elements(snapshot, parsed.header)
         covers = parsed.header.get("covers", [])
-        check_rules(snapshot, covers, parsed.header.get("removes", []))
         started = parsed.header.get("started_rules", {})
-        changed = [r for r in covers if started.get(r) != snapshot.rules[r].fingerprint]
+        changed = [i for i in covers if started.get(i) != elements[i].fingerprint]
         if changed:
             raise WorkflowError(
                 f"Cannot finish {self._id}: changed since it was started: {', '.join(changed)}. "
                 "Call fail(), reset() and start() to work on the current version"
             )
+        if is_asset_story:
+            acceptance.install(snapshot, parsed)
         self._write(parsed, status=DONE, last_failure=None)
+        if is_asset_story:
+            acceptance.clear(root, parsed)
 
     @locked
     def archive(self) -> None:
@@ -256,13 +278,3 @@ def get_story(project: Project, identifier: str) -> UserStory:
     story = UserStory(project, identifier)
     story._parsed()  # fail now if it does not exist
     return story
-
-
-def check_rules(snapshot: Snapshot, covers: list[str], removes: list[str]) -> None:
-    """A story implements active rules and removes obsolete ones."""
-    if unknown := [r for r in covers + removes if r not in snapshot.rules]:
-        raise UnknownIdentifierError(f"No such rule: {', '.join(unknown)}")
-    if obsolete := [r for r in covers if not snapshot.rules[r].is_active]:
-        raise WorkflowError(f"Obsolete rules cannot be in covers: {', '.join(obsolete)}")
-    if active := [r for r in removes if snapshot.rules[r].is_active]:
-        raise WorkflowError(f"Active rules cannot be in removes: {', '.join(active)}")

@@ -3,9 +3,9 @@
 AgenticProject is a Python library for managing agentic projects, persisted to disk. A project holds two independent things:
 
 - a spec and a dependency-ordered list of **tasks** (`project.json`, the original API);
-- a **document chain**: prompt → PRD → functional documents (one per domain) and technical documents → user stories → code.
+- a **document chain**: prompt → PRD → functional documents (one per domain) and technical documents → user stories → code. Projects that need images, sounds, models or fonts add an **artistic branch**: PRD → art direction → inventory of assets → asset stories → delivered files.
 
-The library runs no agent and calls no model. It stores documents, checks the links between them and tells which stories are ready. Orchestration and judging what texts mean happen elsewhere.
+The library runs no agent and calls no model. It stores documents and files, checks the links between them and tells which stories are ready. It generates no final asset, only placeholders. Orchestration and judging what texts mean happen elsewhere.
 
 ## Storage layout
 
@@ -33,6 +33,17 @@ Projects live under `<HOME>/AgenticProjects`, or under the directory given by th
       {domain}/{ID}.md
       archive/{ID}.md  # done stories put away
     matrice.json     # generated
+    artistique/      # only with an artistic branch, like assets/
+      index.md       # generated
+      direction.md   # style guide
+      references/    # reference images and sounds
+      inventaire/{family}.md  # one file per family of assets
+    backlog/artistique/ART-S01.md  # asset stories
+    assets/
+      manifeste.json # generated
+      provisoires/   # generated placeholders
+      en_attente/{ID}/  # delivered, not accepted yet
+      {ID}/          # accepted: fiche.md and one file per variant
 ```
 
 File and folder names are constants in `layout.py`. Everything from `prd.md` down is created on demand and never touches `project.json`.
@@ -65,7 +76,7 @@ A task is **available** when it is not `Done` and every index in its `depends_on
 
 ## Document chain: principles
 
-1. **Markdown is the only source of truth.** Texts, statuses and links live in the `.md` files. `matrice.json` and the two generated `index.md` are disposable: rebuilt by the code, never read back.
+1. **Markdown is the only source of truth.** Texts, statuses and links live in the `.md` files. `matrice.json`, `manifeste.json`, the placeholders and the generated `index.md` are disposable: rebuilt by the code, never read back.
 2. **Links are identifiers, never paths.** Moving or renaming a file breaks nothing.
 3. **An identifier is never renumbered nor reused.** An abandoned element stays in its file as `obsolete`; the API refuses a rewrite that drops one.
 4. **A done story is never modified nor reopened.** A change leads to a new story.
@@ -78,10 +89,12 @@ Each file starts with a YAML header (unknown keys are errors), managed by the li
 | File | Header written by hand | Added by the library |
 |---|---|---|
 | `prd.md`, `technique/*.md` | `status` | `approved_body` |
+| `artistique/direction.md` | `status` | `approved_body`, `approved_references` |
+| `artistique/inventaire/*.md` | `status` | `approved_body`, `approved_needs`, `approved_rules` |
 | `fonctionnel/**/*.md` | `domain`, `prefix`, `status` | `approved_body`, `approved_needs` |
-| `backlog/**/*.md` | `id`, `title`, `kind`, `status`, `covers`, `removes`, `depends_on`, `touches` | `started_rules`, `last_failure` |
+| `backlog/**/*.md` | `id`, `title`, `kind`, `status`, `covers`, `removes`, `depends_on`, `touches`, optional `uses` | `started_rules`, `last_failure` |
 
-Identifiers have at least two digits, zero-padded to two: `PRD-03` (need), `PROP-04` (rule), `PROP-S12` (story). A domain has one prefix of its own, whatever its number of files. Reserved: the prefixes `PRD` and `TECH`, the domains `index`, `archive` and `technique`.
+Identifiers have at least two digits, zero-padded to two: `PRD-03` (need), `PROP-04` (rule), `ART-12` (asset), `PROP-S12` (story). A domain has one prefix of its own, whatever its number of files. Reserved: the prefixes `PRD`, `TECH` and `ART`, the domains `index`, `archive`, `technique` and `artistique`.
 
 Needs and rules are single list items:
 
@@ -99,12 +112,13 @@ Story header:
 ```yaml
 id: PROP-S12
 title: Payer le loyer d'un groupe complet
-kind: feature            # or technical
+kind: feature            # or technical, or asset
 status: todo
 covers: [PROP-04]        # active rules implemented
 removes: []              # obsolete rules whose code is removed
 depends_on: [PROP-S03]
 touches: [donnees.md]    # technical documents concerned
+uses: [ART-12]           # assets shown or played, left out when there are none
 ```
 
 A `feature` story cites at least one rule in `covers` or `removes`; a `technical` one may cite none. A technical story that belongs to no functional domain goes to the domain `technique` and is numbered `TECH-S01`.
@@ -165,7 +179,7 @@ Handles (`Document`, `UserStory`) hold no state: every access reads the disk aga
 | `doc.approve()` | Raises `DocumentFormatError` if the document is malformed, `UnknownIdentifierError` if it cites unknown needs |
 | `project.needs`, `project.rules` | Elements with `id`, `status`, `text`, `file`, `line`, `fingerprint`, and `sources` for rules |
 | `project.next_id(prefix)` | Next number for `"PRD"`, `"PROP"` or `"PROP-S"`, counting obsolete, archived, malformed and merely cited identifiers |
-| `project.create_story(domain, title, body, covers=(), *, removes, depends_on, touches, kind="feature", criteria=(), notes=None, out_of_scope=None)` | Number and create a story, with its acceptance criteria and technical notes |
+| `project.create_story(domain, title, body, covers=(), *, removes, depends_on, touches, kind="feature", criteria=(), notes=None, out_of_scope=None, uses=())` | Number and create a story, with its acceptance criteria and technical notes |
 | `project.stories`, `project.story(id)` | Stories, archived ones included |
 | `project.available_stories` | `todo` stories whose dependencies are all `done` |
 | `story.start()`, `.fail(reason)`, `.reset()`, `.mark_as_done()` | Life cycle. `start()` requires all dependencies to be done |
@@ -173,27 +187,30 @@ Handles (`Document`, `UserStory`) hold no state: every access reads the disk aga
 | `story.context()` | Markdown for the developer agent: the story, the functional documents of its domain without obsolete elements, the technical documents. Also quotes the rules of `removes`, the documents of rules cited from other domains and the last failure |
 | `project.check(stage="all")` | List of `CheckProblem`, see below |
 | `project.matrix()` | Needs with their rules; rules with their stories and coverage |
-| `project.write_matrix()` | Regenerate `matrice.json` and both indexes |
-| `project.impact(id)` | `documents`, `rules` and `stories` that depend on a need or a rule, directly or not |
+| `project.write_matrix()` | Regenerate `matrice.json`, the indexes and, with an artistic branch, the manifest and its placeholders |
+| `project.impact(id)` | `documents`, `rules`, `stories` and, with an artistic branch, `assets` that depend on a need, a rule or an asset, directly or not |
 
 ### Objects
 
-Six classes hold the contents of the files. They are plain values: changing one changes no file until `project.write()`.
+Nine classes hold the contents of the files. They are plain values: changing one changes no file until `project.write()`.
 
 | Class | Fields |
 |---|---|
-| `PrdDoc` | `problem`, `users`, `needs`, `out_of_scope`, `constraints`, `success_criteria` |
+| `PrdDoc` | `problem`, `users`, `needs`, `out_of_scope`, `constraints`, `success_criteria`, optional `art_direction` |
 | `FunctionalDoc` | `domain`, `prefix`, `context`, `journey`, `rules`, `error_cases`, `out_of_scope`; `name` for a file of a split domain |
 | `TechnicalDoc` | `stack`, `data_model`, `api`, `structure`, `conventions`, `tests`, `decisions`, all optional; `name` of the file, `technique` by default |
-| `StoryDoc` | `domain`, `title`, `sentence`, `criteria`, `notes`, optional `out_of_scope`; `kind`, `covers`, `removes`, `depends_on`, `touches`, `id` |
+| `StoryDoc` | `domain`, `title`, `sentence`, `criteria`, `notes`, optional `out_of_scope`; `kind`, `covers`, `removes`, `depends_on`, `touches`, `uses`, `id` |
+| `ArtDirectionDoc` | `mood`, `references`, `palette`, `shapes`, `lighting`, `typography`, `animation`, `sound`, `generation`, `forbidden`, all optional |
+| `AssetDoc` | `name` of the file, `assets` |
 | `Need` | text, `id`, `status` |
 | `Rule` | text, `id`, `status`, `sources` |
+| `Asset` | text, `id`, `status`, `sources`, `spec` |
 
-The four documents also have a `status`, and a `title` when it is not in the header. `other` holds the sections that the class does not know, by heading.
+The documents also have a `status`, and a `title` when it is not in the header. `other` holds the sections that the class does not know, by heading.
 
 | Call | Behavior |
 |------|----------|
-| `obj.to_markdown()` | Text of the whole file, header included. For `Need` and `Rule`, their line |
+| `obj.to_markdown()` | Text of the whole file, header included. For `Need`, `Rule` and `Asset`, their definition |
 | `Class.from_markdown(text)` | The reverse. Raises `DocumentFormatError` if the text is malformed |
 | `project.write(obj)` | Save the object and return its handle. A document is created or replaced and becomes a draft. A `StoryDoc` without `id` is created, with an `id` it replaces a story that is `todo` or `failed` |
 | `doc.content`, `story.content` | The object read from the file, ready to be changed and written |
@@ -222,12 +239,12 @@ The other writing functions, shortcuts for the same files, take lists and dictio
 
 The fields of the objects accept the same values.
 
-**Elements** (`needs`, `rules`, `update()`) are either:
+**Elements** (`needs`, `rules`, `assets`, `update()`) are either:
 
 - a dictionary from identifier to element;
 - a list of new elements, which get the next free identifiers.
 
-An element is a text, a dictionary with `text`, `status` and, for a rule, `sources`, or a complete `Need` or `Rule`. With a text or a dictionary, what is not given is kept from the element that already has this identifier, wherever it is in the project; otherwise the status is `active`, and a rule without `sources` is refused. In the `write_*` functions, a key that is no identifier is a heading grouping the elements under it; `""` groups those without heading.
+An element is a text, a dictionary with `text`, `status`, `sources` for a rule or an asset and `spec` for an asset, or a complete `Need`, `Rule` or `Asset`. With a text or a dictionary, what is not given is kept from the element that already has this identifier, wherever it is in the project; otherwise the status is `active`, and a rule without `sources` is refused. In the `write_*` functions, a key that is no identifier is a heading grouping the elements under it; `""` groups those without heading.
 
 **Content** (`sections`, technical documents, story `body` and `notes`) is a text written as is, a list (bullets) or a dictionary from heading to content, `""` being the text above the first heading.
 
@@ -262,7 +279,7 @@ Stories use lowercase statuses: compare with `story.is_done`, not with the expor
 
 ## Control
 
-`check()` writes nothing, reports everything at once (errors first) and returns objects with `severity`, `code`, `id`, `file`, `line` and `message`. `stage` limits it to what must already exist: `prd`, `functional` (PRD, functional and technical documents, needs → rules) or `all`.
+`check()` writes nothing, reports everything at once (errors first) and returns objects with `severity`, `code`, `id`, `file`, `line` and `message`. `stage` limits it to what must already exist: `prd`, `functional` (PRD, functional and technical documents, needs → rules), `art` (the same with the art direction and the inventories) or `all`. The artistic branch has its own codes, listed in its section.
 
 | Error code | Meaning |
 |---|---|
@@ -293,13 +310,136 @@ Stories use lowercase statuses: compare with `story.is_done`, not with the expor
 
 `matrice.json` is sorted and contains no date or file path: splitting a domain into several files gives the same bytes. Coverage is `covered`, `uncovered`, `stale` or `reactivated` for an active rule, `obsolete` or `unremoved` for an obsolete one. `matrix()`, `write_matrix()` and `impact()` raise `DocumentFormatError` on a malformed project rather than hide elements.
 
+## Artistic branch
+
+Optional. It is active if the PRD has a section "Intention artistique" (`PrdDoc.art_direction`) or if `artistique/` exists. Otherwise a project has the same controls, the same `matrice.json` and no additional folder.
+
+Principles added to the five above:
+
+1. **The application only knows identifiers.** It asks the manifest for `ART-12`, never for a file name, so that developers do not wait for the assets.
+2. **Only an accepted asset replaces the former one.** Files under review never reach the manifest.
+3. **The library measures, it does not judge.** Beauty, consistency of style and sound quality belong to a reviewer.
+
+**The approval of `direction.md` and of its references is the moment planned for a human validation, before the assets are produced in series.** The library cannot tell who calls `approve()`: the orchestrator must ask a person.
+
+### Inventory
+
+```markdown
+- **ART-12** [active] (PROP-01, PRD-04): Pion du joueur, vu de dessus.
+  - type: image
+  - format: png
+  - size: 256x64
+  - grid: 4x1
+  - alpha: true
+  - variants: rouge, bleu
+```
+
+Same syntax as rules. An asset cites at least one rule or need. The indented `- key: value` lines are its **specification**; an unknown key or a wrong value is an error with its line. The fingerprint covers the text and the specification.
+
+| Type | Formats | Own keys |
+|---|---|---|
+| `image` | png, jpg, webp, svg | `size` (of the file, at most 16384 a side), `grid` (columns x rows, must divide the size), `alpha` |
+| `sound`, `music` | wav, ogg, mp3 | `duration` (minimum-maximum in seconds, at most 3600), `loop` |
+| `model` | glb | `max_triangles` |
+| `font` | ttf, otf, woff2 | |
+
+`type` and `format` are required. `max_kb` (of 1024 bytes) and `variants` apply to every type. With `variants`, one file per variant. `loop` is an instruction passed on to the generator and to the application, never measured. In Python, `asset.spec` holds typed values (`(256, 64)`, `True`, `("rouge", "bleu")`); typed values and texts are both accepted. A `spec` given to `update()` replaces the whole specification.
+
+### Stories and order
+
+- An `asset` story (domain `artistique`, `ART-S01`) cites in `covers` at least one asset and only assets. It has no `removes` and no `uses`.
+- `feature` and `technical` stories cite in `uses` the assets that their code shows or plays, and in `removes` the obsolete assets whose use they remove, never an asset in `covers`.
+- Writing or approving the direction requires an approved PRD. Writing or approving an inventory also requires an approved direction, and approving it the approval of the functional documents of the rules it cites.
+- An asset story requires an approved direction, approved inventories for its assets and approved technical documents. A story with assets in `uses` or `removes` requires their inventories to be approved.
+- The approval of the direction covers its body and each file of `references/` (hidden files are ignored). The approval of an inventory covers the needs and rules it cites.
+
+### Delivery and acceptance
+
+1. `project.deliver_asset()` requires exactly one asset story `in_progress` covering the asset, started on its current version. It raises `AssetRejectedError`, with every reason in `reasons`, or copies the files to `en_attente/{ID}/`. Delivering again replaces the pending files.
+2. A reviewer looks at `asset.pending_files`.
+3. `story.mark_as_done()` requires, for each asset of `covers`, a pending delivery of this story that respects the current specification and was made for the current direction. It copies the files, sets the story to `done`, then empties the pending folder. After an interruption, call it again.
+4. `story.fail()` keeps the pending files for the next agent, and `story.context()` gives their paths. They stay deliverable as they are after `reset()` and `start()`: always review before `mark_as_done()`.
+
+`fiche.md` keeps `id`, `story`, `files` (name and SHA-256 per variant), `properties` (the specification as delivered), `spec` and `direction` (fingerprints at the time of the delivery), `origin` (`generated`, `made`, `licensed`), `license`, optional `tool`, `model` and `seed`, and the prompt or notes as its body.
+
+When the text of the direction changes, each accepted asset gets a warning, until a new asset story covers it or `asset.confirm_direction()` is called after a review. A replaced reference voids the approval of the direction, but does not question accepted assets.
+
+Files are untrusted: at most 128 MB, read with the standard library, content checked against the format, truncated files refused. An SVG with a DOCTYPE, a script or an external link is refused, and so is a GLB that refers to another file. `alpha` in an svg and `duration` in an mp3 are not measured: `unchecked-property` says so.
+
+### Manifest
+
+```json
+{"ART-12": {"type": "image", "files": {"bleu": "ART-12/bleu.png", "rouge": "ART-12/rouge.png"},
+            "size": [256, 64], "grid": [4, 1], "placeholder": false}}
+```
+
+- Paths are relative to the manifest. Without variants, the only key of `files` is `default`.
+- It holds the active assets, and the obsolete ones that a done story uses, until a removal story is **done** (`asset-not-removed` goes away as soon as this story exists).
+- It describes the file that is served: after a change of specification, the former size, grid and variants stay until the new files are accepted.
+- An asset or a new variant without accepted file points to a placeholder, and `placeholder` is then `true`. Its format may differ from the final one: PNG of one colour, silent WAV, GLB cube. A font has none and its `files` is empty.
+- `write_matrix()` and `export_assets()` regenerate it; accepting an asset does not.
+
+### API
+
+| Call | Behavior |
+|---|---|
+| `project.art_direction`, `project.write_art_direction(content, *, title=None)` | Read (or `None`), create or rewrite the direction |
+| `project.asset_docs`, `project.write_asset_doc(name, assets, *, title=None, sections=None)` | Inventories, with `doc.assets` and `doc.update()` |
+| `project.assets`, `project.asset(id)` | `Asset` objects, with the members below |
+| `project.deliver_asset(id, files, *, origin, license, tool=None, model=None, seed=None, prompt=None)` | `files` is a path, or a dictionary from variant to path |
+| `asset.pending_files`, `asset.files` | Paths by variant, empty if there are none |
+| `asset.record` | Content of `fiche.md` of the accepted files, or `None` |
+| `asset.confirm_direction()` | Record, after a review, that the accepted files suit the current direction |
+| `project.export_assets(destination)` | Copy an up-to-date manifest and its files to the application. Deletes only files cited by the manifest that was there. Refuses altered files |
+
+```python
+project.write(ArtDirectionDoc(mood="Jouet en bois.", palette=["rouge #c0392b"])).approve()  # a person decides
+project.write_asset_doc("pions", [{
+    "text": "Pion du joueur, vu de dessus.", "sources": ["PROP-01"],
+    "spec": {"type": "image", "format": "png", "size": (256, 64), "variants": ["rouge", "bleu"]},
+}]).approve()
+story = project.create_story("artistique", "Dessiner les pions", "...", ["ART-01"], kind="asset")
+story.start()
+project.deliver_asset("ART-01", {"rouge": "/tmp/r.png", "bleu": "/tmp/b.png"},
+                      origin="generated", license="CC0", tool="...")
+story.mark_as_done()  # after a review of project.asset("ART-01").pending_files
+project.export_assets("../jeu/assets")
+```
+
+### Control
+
+| Error code | Meaning |
+|---|---|
+| `missing-document` | No direction or no inventory although the branch is active |
+| `reference-changed`, `rule-changed` | Approval that no longer holds, besides `modified-after-approval` and `need-changed` |
+| `asset-without-source`, `asset-without-active-source` | Asset serving nothing, or active asset serving only obsolete elements |
+| `asset-without-story`, `stale-asset` | Active asset that no story makes, or made only in a former version |
+| `asset-not-removed` | Obsolete asset used by a done story, that no story removes |
+| `reactivated-asset` | Asset active again after a done story removed it: it needs a new identifier |
+| `covers-obsolete-asset`, `uses-obsolete-asset`, `removes-active-asset` | Unfinished story contradicting an asset's status |
+| `asset-story-without-asset`, `asset-story-links` | Asset story citing no asset, or having `removes` or `uses`. A rule in its `covers`, or an asset in the `covers` of another story, is a `wrong-link-type` |
+| `asset-file-missing`, `asset-file-modified` | Accepted file or record missing, or file changed since its acceptance |
+| `unfinished-acceptance` | Files installed by a story that is not done: call `mark_as_done()` again |
+
+| Warning code | Meaning |
+|---|---|
+| `unused-asset` | Active asset that no story cites in `uses` |
+| `outdated-direction` | Asset made for a former version of the direction |
+| `unchecked-property` | Property asked for, that this format does not let measure |
+| `partly-obsolete-sources` | Active asset with some obsolete sources |
+| `large-document` | Inventory with more than 40 active assets |
+
+With an active branch, the matrix has a key `assets` (`status`, `sources`, `coverage`, `stories`, `used_by`, `removed_by`). The `matrix` command also lists the **active rules without asset**. This is no problem in itself, but it is where a reviewer looks for something forgotten.
+
 ## Command line
 
 ```
-python -m agentic_project check  <project> [--stage prd|functional|all] [--json]
+python -m agentic_project check  <project> [--stage prd|functional|art|all] [--json]
 python -m agentic_project matrix <project>        # writes matrice.json and the indexes, prints a table
 python -m agentic_project impact <project> <ID>
 ```
+
+`matrix` also writes the manifest of the assets and its placeholders when there is an artistic branch.
 
 Exit codes: 0 without errors (warnings allowed), 1 if the project has errors, 2 for a wrong command, an unknown project or an unknown identifier. No command ever creates a project.
 
@@ -341,7 +481,14 @@ Hold `lock()` for the time of a few calls, never while an agent works, and never
 | `markdown.py`, `elements.py`, `composition.py` | Markdown generator, needs and rules given as Python values, whole bodies |
 | `objects.py`, `sections.py`, `writing.py` | Classes for the contents of files, reading a body back into fields, `project.write()` |
 | `stories.py`, `story_writing.py`, `context.py` | Story life cycle, creation and rewriting, text for the developer agent |
-| `matrix.py`, `check.py`, `problems.py` | Coverage, matrix and impact, control, problem objects |
+| `coverage.py`, `matrix.py`, `asset_matrix.py` | Coverage, matrix and impact, assets in the matrix |
+| `check.py`, `art_check.py`, `link_check.py`, `problems.py` | Control, control of the artistic branch, links, problem objects |
+| `branch.py`, `art_project.py`, `project_asset.py` | Whether there is an artistic branch, its part of `Project`, assets with their files |
+| `art_objects.py`, `art_documents.py`, `specification.py` | Art direction and inventories, specification of an asset |
+| `story_links.py`, `asset_context.py` | What a story may cite, assets in the text for agents |
+| `delivery.py`, `acceptance.py`, `records.py`, `verification.py` | Delivery, acceptance, `fiche.md`, files against their specification |
+| `formats/` | Reading of image, sound, model and font files |
+| `manifest.py`, `placeholders.py` | Manifest and export, generated placeholders |
 | `locking.py` | Lock between threads and processes |
 | `cli.py`, `__main__.py` | Command line |
 

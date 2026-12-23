@@ -30,9 +30,9 @@ def _parser() -> argparse.ArgumentParser:
     matrix.add_argument("project", help="project name")
     matrix.set_defaults(run=_matrix)
 
-    impact = commands.add_parser("impact", help="show what depends on a need or a rule")
+    impact = commands.add_parser("impact", help="show what depends on a need, a rule or an asset")
     impact.add_argument("project", help="project name")
-    impact.add_argument("id", help="identifier of a need or a rule")
+    impact.add_argument("id", help="identifier of a need, a rule or an asset")
     impact.set_defaults(run=_impact)
     return parser
 
@@ -64,6 +64,11 @@ def _impact(project: Project, args: argparse.Namespace) -> int:
     for identifier in found["rules"]:
         rule = rules[identifier]
         print(f"- {identifier} [{rule.status}]: {' '.join(rule.text.split())}")
+    if "assets" in found:
+        print("Assets:")
+        for identifier in found["assets"]:
+            asset = project.asset(identifier)
+            print(f"- {identifier} [{asset.status}]: {' '.join(asset.text.split())}")
     print("Stories:")
     for identifier in found["stories"]:
         story = project.story(identifier)

@@ -1,14 +1,15 @@
-"""Needs and rules: the `- **ID** [status] (sources): text` lines of a document."""
+"""Needs, rules and assets: the `- **ID** [status] (sources): text` lines of a document."""
 from __future__ import annotations
 
 import hashlib
 import re
 import textwrap
 from dataclasses import KW_ONLY, dataclass, field
+from typing import ClassVar
 
-from . import markdown
+from . import markdown, specification
 from .errors import DocumentFormatError
-from .identifiers import NEED, NEED_PREFIX, RULE, kind_of
+from .identifiers import ASSET, NEED, NEED_PREFIX, RULE, kind_of
 from .problems import ERROR, CheckProblem
 
 ACTIVE = "active"
@@ -18,6 +19,12 @@ ITEM_STATUSES = (ACTIVE, OBSOLETE)
 _SYNTAX = {
     NEED: "- **PRD-NN** [active|obsolete]: text",
     RULE: "- **PREFIX-NN** [active|obsolete] (PRD-NN, ...): text",
+    ASSET: "- **ART-NN** [active|obsolete] (PREFIX-NN, PRD-NN, ...): text",
+}
+_OWNERS = {
+    NEED: "the PRD defines needs (PRD-NN)",
+    RULE: "a functional document defines rules (PREFIX-NN)",
+    ASSET: "an inventory defines assets (ART-NN)",
 }
 
 _DEFINITION = re.compile(
@@ -53,6 +60,8 @@ class Need:
     line: int | None = field(default=None, compare=False)
     end_line: int | None = field(default=None, compare=False, repr=False)  # included
 
+    KIND: ClassVar[str] = NEED
+
     @property
     def is_active(self) -> bool:
         return self.status == ACTIVE
@@ -74,7 +83,7 @@ class Need:
     @classmethod
     def from_markdown(cls, text: str) -> Need:
         """Read one definition. Raises DocumentFormatError if it is malformed."""
-        found = parse_items(text.strip("\n"), RULE if issubclass(cls, Rule) else NEED, "(text)")
+        found = parse_items(text.strip("\n"), cls.KIND, "(text)")
         if found.problems:
             raise DocumentFormatError(found.problems)
         lines = len(text.strip("\n").split("\n"))
@@ -90,15 +99,40 @@ class Rule(Need):
     _: KW_ONLY
     sources: tuple[str, ...] = ()
 
+    KIND: ClassVar[str] = RULE
+
     def __post_init__(self) -> None:
         if isinstance(self.sources, list):
             object.__setattr__(self, "sources", tuple(self.sources))
 
 
+@dataclass(frozen=True)
+class Asset(Need):
+    """An image, a sound, a model or a font; `sources` are the rules and needs it serves."""
+
+    _: KW_ONLY
+    sources: tuple[str, ...] = ()
+    spec: dict[str, object] = field(hash=False)  # typed values, see specification.py
+
+    KIND: ClassVar[str] = ASSET
+
+    def __post_init__(self) -> None:
+        if isinstance(self.sources, list):
+            object.__setattr__(self, "sources", tuple(self.sources))
+        object.__setattr__(self, "spec", specification.from_values(self.spec))
+
+    @property
+    def fingerprint(self) -> str:
+        """Short hash of the text and of the specification."""
+        words = " ".join(self.text.split())
+        return fingerprint(f"{words}\n{specification.signature(self.spec)}")
+
+
 def definition(item: Need) -> str:
     sources = getattr(item, "sources", ())
     cited = f" ({', '.join(sources)})" if sources else ""
-    return markdown.list_item(f"**{item.id}** [{item.status}]{cited}: {item.text}")
+    lines = [item.text, *specification.to_lines(getattr(item, "spec", {}))]
+    return markdown.list_item(f"**{item.id}** [{item.status}]{cited}: " + "\n".join(lines))
 
 
 def signature(item: Need) -> tuple:
@@ -206,15 +240,21 @@ def parse_items(
 def _build(match, more, kind, file, start, end, result, report) -> None:
     identifier, status = match["id"], match["status"].strip()
     if kind_of(identifier) != kind:
-        owner = "the PRD defines needs (PRD-NN)" if kind == NEED else (
-            "a functional document defines rules (PREFIX-NN)"
-        )
-        report(start, f"{owner}, not {identifier!r}", identifier)
+        reserved = ", whose prefix is reserved for assets" if kind_of(identifier) == ASSET else ""
+        report(start, f"{_OWNERS[kind]}, not {identifier!r}{reserved}", identifier)
         return
     if status not in ITEM_STATUSES:
         expected = " or ".join(ITEM_STATUSES)
         report(start, f"unknown status {status!r}, expected {expected}", identifier, "unknown-status")
         return
+    spec: dict = {}
+    if kind == ASSET:
+        found = specification.from_lines(more.split("\n"))
+        for position, message in found.faults:
+            report(start if position is None else start + 1 + position, message, identifier)
+        if found.faults:
+            return
+        more, spec = "\n".join(found.text), found.spec
     text = "\n".join(p for p in (match["text"].strip(), textwrap.dedent(more).strip("\n")) if p)
     if not text.strip():
         report(start, "the definition has no text", identifier)
@@ -232,6 +272,8 @@ def _build(match, more, kind, file, start, end, result, report) -> None:
         if kind_of(source) is None:
             report(start, f"malformed source {source!r}, expected (PRD-NN, ...)", identifier)
             return
-    result.items.append(
-        Rule(text, id=identifier, status=status, sources=tuple(dict.fromkeys(sources)), **where)
-    )
+    where["sources"] = tuple(dict.fromkeys(sources))
+    if kind == ASSET:
+        result.items.append(Asset(text, id=identifier, status=status, spec=spec, **where))
+        return
+    result.items.append(Rule(text, id=identifier, status=status, **where))

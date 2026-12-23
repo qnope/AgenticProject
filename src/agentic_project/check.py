@@ -1,20 +1,30 @@
 """Deterministic control of the document chain. It checks links, not meaning."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 
 from .approval import outdated_approval
-from .headers import DONE, FEATURE_STORY, TECHNICAL_STORY
-from .identifiers import NEED, RULE, STORY, kind_of, prefix_of, sort_key
+from .art_check import (
+    check_accepted_files,
+    check_art_documents,
+    check_asset_coverage,
+    check_assets,
+    check_story_assets,
+)
+from .branch import has_art
+from .coverage import REACTIVATED, STALE, UNCOVERED, UNREMOVED, cites, coverage
+from .headers import ASSET_STORY, DONE, FEATURE_STORY, TECHNICAL_STORY
+from .identifiers import ASSET, NEED, RULE, STORY, prefix_of, sort_key
 from .layout import PRD_FILE, TECHNICAL_DIR, markdown_name
-from .matrix import REACTIVATED, STALE, UNCOVERED, UNREMOVED, cites, coverage
+from .link_check import broken_ids, check_targets
 from .problems import ERROR, WARNING, CheckProblem
 from .snapshot import ParsedFile, Snapshot
 
 STAGE_PRD = "prd"
 STAGE_FUNCTIONAL = "functional"
+STAGE_ART = "art"
 STAGE_ALL = "all"
-STAGES = (STAGE_PRD, STAGE_FUNCTIONAL, STAGE_ALL)
+STAGES = (STAGE_PRD, STAGE_FUNCTIONAL, STAGE_ART, STAGE_ALL)
 
 MAX_STORIES_PER_RULE = 5
 MAX_RULES_PER_FILE = 20
@@ -31,13 +41,17 @@ def check(snapshot: Snapshot, stage: str = STAGE_ALL) -> list[CheckProblem]:
     if stage != STAGE_PRD:
         files += snapshot.functional + snapshot.technical
         checks += [_check_technical, _check_domains, _check_needs, _check_rules]
+    if stage in (STAGE_ART, STAGE_ALL):
+        files += snapshot.art
+        checks += [check_art_documents, check_assets]
     if stage == STAGE_ALL:
         files += snapshot.stories
         checks += [_check_stories, _check_cycles, _check_coverage]
+        checks += [check_asset_coverage, check_accepted_files]
 
     problems = [p for f in files for p in f.problems]
     problems += snapshot.duplicates(files)
-    problems += [p for f in files for p in outdated_approval(f, snapshot.needs)]
+    problems += [p for f in files for p in outdated_approval(f, snapshot)]
     for run in checks:
         problems += run(snapshot)
     order = {f.file: i for i, f in enumerate(files)}
@@ -47,23 +61,6 @@ def check(snapshot: Snapshot, stage: str = STAGE_ALL) -> list[CheckProblem]:
             p.severity != ERROR, order.get(p.file, -1), p.line or 0, p.code, p.id or "", p.message,
         ),
     )
-
-
-def _broken(files: Iterable[ParsedFile | None]) -> set[str]:
-    """Identifiers of malformed elements: already reported, so not also "unknown"."""
-    return {i for f in files if f for i in f.broken_ids}
-
-
-def _check_links(
-    owner: str, file: str, line: int, targets: Iterable[str], kind: str, known: set[str]
-) -> _Problems:
-    for target in targets:
-        if kind_of(target) != kind:
-            message = f"{target} is a {kind_of(target)}, a {kind} is expected here"
-            yield CheckProblem(ERROR, "wrong-link-type", owner, file, line, message)
-        elif target not in known:
-            code = "unknown-dependency" if kind == STORY else "unknown-id"
-            yield CheckProblem(ERROR, code, owner, file, line, f"{target} does not exist")
 
 
 # -- documents ---------------------------------------------------------------
@@ -108,14 +105,14 @@ def _check_needs(snapshot: Snapshot) -> _Problems:
 
 
 def _check_rules(snapshot: Snapshot) -> _Problems:
-    known = snapshot.needs.keys() | _broken([snapshot.prd])
+    known = snapshot.needs.keys() | broken_ids([snapshot.prd])
     for parsed in snapshot.functional:
         for rule in parsed.items:
 
             def problem(severity: str, code: str, message: str) -> CheckProblem:
                 return CheckProblem(severity, code, rule.id, rule.file, rule.line, message)
 
-            yield from _check_links(rule.id, rule.file, rule.line, rule.sources, NEED, known)
+            yield from check_targets(rule.id, rule.file, rule.line, rule.sources, (NEED,), known)
             if not rule.sources:
                 yield problem(ERROR, "rule-without-source", "this rule serves no need")
             obsolete = [
@@ -143,9 +140,11 @@ def _valid_stories(snapshot: Snapshot) -> dict[str, ParsedFile]:
 
 
 def _check_stories(snapshot: Snapshot) -> _Problems:
-    known_rules = snapshot.rules.keys() | _broken(snapshot.functional)
-    known_stories = _valid_stories(snapshot).keys() | _broken(snapshot.stories)
+    known_rules = snapshot.rules.keys() | broken_ids(snapshot.functional)
+    known_stories = _valid_stories(snapshot).keys() | broken_ids(snapshot.stories)
+    known_assets = snapshot.assets.keys() | broken_ids(snapshot.inventories)
     documents = {d.path.name for d in snapshot.technical}
+    removable = (RULE, ASSET) if has_art(snapshot) else (RULE,)
     for parsed in snapshot.stories:
         if parsed.header is None:
             continue
@@ -156,15 +155,18 @@ def _check_stories(snapshot: Snapshot) -> _Problems:
             line = parsed.line_of(key)
             return CheckProblem(severity, code, identifier, parsed.file, line, message)
 
-        for key, kind, known in (
-            ("covers", RULE, known_rules),
-            ("removes", RULE, known_rules),
-            ("depends_on", STORY, known_stories),
+        coverable = ASSET if header["kind"] == ASSET_STORY else RULE
+        for key, kinds, known in (
+            ("covers", (coverable,), known_rules | known_assets),
+            ("removes", removable, known_rules | known_assets),
+            ("uses", (ASSET,), known_assets),
+            ("depends_on", (STORY,), known_stories),
         ):
             line = parsed.line_of(key)
-            yield from _check_links(
-                identifier, parsed.file, line, header.get(key, []), kind, known
+            yield from check_targets(
+                identifier, parsed.file, line, header.get(key, []), kinds, known
             )
+        yield from check_story_assets(snapshot, parsed)
         if header["kind"] == FEATURE_STORY and not covers and not removes:
             message = "a feature story must cite a rule in covers or removes"
             yield problem(ERROR, "feature-without-rule", "kind", message)

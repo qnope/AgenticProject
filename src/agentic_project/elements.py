@@ -1,12 +1,12 @@
-"""Needs and rules given as Python values, and their Markdown definitions.
+"""Needs, rules and assets given as Python values, and their Markdown definitions.
 
 Elements are a list of new ones, numbered automatically, or a dictionary from
 identifier to element. A key that is no identifier is a heading that groups the
 elements under it, and the key "" stands for no heading. An element is:
 
-- a text, or a dictionary with `text`, `status` and `sources`: what is not given
-  is kept from the element that already has this identifier;
-- a Need or a Rule, which is complete: nothing is kept.
+- a text, or a dictionary with `text`, `status`, `sources` and, for an asset,
+  `spec`: what is not given is kept from the element that already has this identifier;
+- a Need, a Rule or an Asset, which is complete: nothing is kept.
 """
 from __future__ import annotations
 
@@ -14,12 +14,14 @@ from collections.abc import Iterator, Mapping
 from typing import Union
 
 from . import markdown
-from .identifiers import NEED, NEED_PREFIX, RULE, kind_of, next_identifier
-from .items import ACTIVE, ITEM_STATUSES, Need, Rule, definition
+from .identifiers import ASSET, NEED, NEED_PREFIX, RULE, kind_of, next_identifier
+from .items import ACTIVE, ITEM_STATUSES, Asset, Need, Rule, definition
 
 Elements = Union[list, tuple, Mapping]
 
 _KEYS = {NEED: ("text", "status"), RULE: ("text", "status", "sources")}
+_KEYS[ASSET] = (*_KEYS[RULE], "spec")
+_SOURCES = {RULE: (NEED,), ASSET: (NEED, RULE)}  # what each kind of element serves
 
 
 class ElementReader:
@@ -59,7 +61,8 @@ class ElementReader:
     @property
     def _expected(self) -> str:
         sample = f"{NEED_PREFIX}-01" if self.kind == NEED else f"{self.prefix}-01"
-        return f"a {self.kind} identifier like {sample}"
+        article = "an" if self.kind == ASSET else "a"
+        return f"{article} {self.kind} identifier like {sample}"
 
     def _reserve(self, elements: Elements) -> None:
         """Set the given identifiers aside before numbering the other elements."""
@@ -101,8 +104,7 @@ class ElementReader:
         if isinstance(value, Need):
             if value.id not in (None, identifier):
                 raise ValueError(f"{identifier} is given {value.id}")
-            keys = _KEYS[RULE if isinstance(value, Rule) else NEED]
-            value = {key: getattr(value, key) for key in keys}
+            value = {key: getattr(value, key) for key in _KEYS[value.KIND]}
         if isinstance(value, str):
             value = {"text": value}
         if not isinstance(value, Mapping):
@@ -118,12 +120,21 @@ class ElementReader:
         if status not in ITEM_STATUSES:
             expected = " or ".join(ITEM_STATUSES)
             raise ValueError(f"{identifier}: unknown status {status!r}, expected {expected}")
+        if self.kind == NEED:
+            return Need(text.strip(), id=identifier, status=status)
+        served = _SOURCES[self.kind]
         sources = value.get("sources", getattr(old, "sources", ()))
+        if not isinstance(sources, (list, tuple)) or not sources:
+            names = " and ".join(f"{kind}s" for kind in served)
+            raise ValueError(f"{identifier} needs `sources`, the list of {names} it serves")
+        if wrong := [s for s in sources if kind_of(s) not in served]:
+            raise ValueError(f"{identifier}: {wrong[0]!r} is not a {' or '.join(served)} identifier")
+        common = {"id": identifier, "status": status, "sources": tuple(dict.fromkeys(sources))}
         if self.kind == RULE:
-            if not isinstance(sources, (list, tuple)) or not sources:
-                raise ValueError(f"{identifier} needs `sources`, the list of needs it serves")
-            if wrong := [s for s in sources if kind_of(s) != NEED]:
-                raise ValueError(f"{identifier}: {wrong[0]!r} is not a need identifier")
-            unique = tuple(dict.fromkeys(sources))
-            return Rule(text.strip(), id=identifier, status=status, sources=unique)
-        return Need(text.strip(), id=identifier, status=status)
+            return Rule(text.strip(), **common)
+        if (spec := value.get("spec", getattr(old, "spec", None))) is None:
+            raise ValueError(f"{identifier} needs `spec`, with at least a type and a format")
+        try:
+            return Asset(text.strip(), spec=spec, **common)
+        except ValueError as e:
+            raise ValueError(f"{identifier}: {e}") from e

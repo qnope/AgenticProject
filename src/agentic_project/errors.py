@@ -30,5 +30,13 @@ class WorkflowError(Exception):
     """The operation is not allowed at this point of the document chain."""
 
 
+class AssetRejectedError(ValueError):
+    """Delivered files do not respect the specification; `reasons` lists every fault."""
+
+    def __init__(self, identifier: str, reasons) -> None:
+        self.reasons = list(reasons)
+        super().__init__(f"{identifier} is refused: " + "; ".join(self.reasons))
+
+
 class ProjectNotFoundError(LookupError):
     """No project has this name."""
