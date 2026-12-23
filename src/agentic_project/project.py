@@ -330,13 +330,14 @@ class Project(ArtBranch):
         """Every problem found, errors first. Never writes anything.
 
         `stage` limits the control to what must already exist: "prd",
-        "functional" (PRD, functional and technical documents) or "all".
+        "functional" (PRD, functional and technical documents), "art" (the same
+        with the art direction and the inventories) or "all".
         """
         return check(Snapshot(self._path), stage)
 
     @locked
     def matrix(self) -> dict:
-        """Needs with their rules, rules with their stories and coverage."""
+        """Needs with their rules, rules and assets with their stories and coverage."""
         return build_matrix(Snapshot(self._path))
 
     @locked
@@ -349,10 +350,11 @@ class Project(ArtBranch):
 
     @locked
     def impact(self, identifier: str) -> dict:
-        """What depends on a need or a rule, directly or not.
+        """What depends on a need, a rule or an asset, directly or not.
 
         Returns the `documents` citing the need, the `rules` serving it and the
-        `stories` concerned, including those that depend on these stories.
+        `stories` concerned, including those that depend on these stories. With an artistic
+        branch, also the `assets` serving it.
         """
         return impact(Snapshot(self._path), identifier)
 
