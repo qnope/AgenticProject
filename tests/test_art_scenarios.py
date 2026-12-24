@@ -86,7 +86,7 @@ def test_1_without_art():
 """
     assert set(p.impact("PRD-03")) == {"documents", "rules", "stories"}
     assert {f.name for f in p.path.iterdir()} == {
-        "project.json", "tasks", "prd.md", "fonctionnel", "technique", "backlog", "matrice.json",
+        "project.json", "prd.md", "fonctionnel", "technique", "backlog", "matrice.json",
     }
 
 

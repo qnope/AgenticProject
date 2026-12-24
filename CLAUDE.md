@@ -1,9 +1,6 @@
 # AgenticProject
 
-AgenticProject is a Python library for managing agentic projects, persisted to disk. A project holds two independent things:
-
-- a spec and a dependency-ordered list of **tasks** (`project.json`, the original API);
-- a **document chain**: prompt → PRD → functional documents (one per domain) and technical documents → user stories → code. Projects that need images, sounds, models or fonts add an **artistic branch**: PRD → art direction → inventory of assets → asset stories → delivered files.
+AgenticProject is a Python library for managing agentic projects, persisted to disk. A project is a **document chain**: prompt → PRD → functional documents (one per domain) and technical documents → user stories → code. Projects that need images, sounds, models or fonts add an **artistic branch**: PRD → art direction → inventory of assets → asset stories → delivered files.
 
 The library runs no agent and calls no model. It stores documents and files, checks the links between them and tells which stories are ready. It generates no final asset, only placeholders. Orchestration and judging what texts mean happen elsewhere.
 
@@ -14,10 +11,7 @@ Projects live under `<HOME>/AgenticProjects`, or under the directory given by th
 ```
 <root>/
   {ProjectName}/
-    spec.md          # project specification (Markdown)
-    project.json     # project metadata, spec state and tasks (validated against a JSON schema)
-    tasks/
-      task_{N}.md    # content of task N (Markdown)
+    project.json     # project name (validated against a JSON schema)
     prd.md           # needs
     fonctionnel/     # business rules
       index.md       # generated
@@ -46,33 +40,13 @@ Projects live under `<HOME>/AgenticProjects`, or under the directory given by th
       {ID}/          # accepted: fiche.md and one file per variant
 ```
 
-File and folder names are constants in `layout.py`. Everything from `prd.md` down is created on demand and never touches `project.json`.
+File and folder names are constants in `layout.py`. Everything from `prd.md` down is created on demand.
 
 ## project.json
 
-`project.json` must be validated against a JSON schema on every read and write.
+`project.json` marks a folder as a project and holds its `name`, a string. It must be validated against a JSON schema on every read and write.
 
-| Property     | Type                          | Notes                                                    |
-|--------------|-------------------------------|----------------------------------------------------------|
-| `name`       | string                        | Project name                                             |
-| `spec_state` | `NotCreated` \| `Draft` \| `Approved` | State of `spec.md`                                |
-| `tasks`      | array of task                 | Ordered; a task's index is its `N`                       |
-
-Each task has:
-
-| Property     | Type                          | Notes                                                    |
-|--------------|-------------------------------|----------------------------------------------------------|
-| `name`       | string                        | Task name                                                |
-| `state`      | string \| `Done`              | A string state is any non-`Done` state; `Done` is terminal |
-| `depends_on` | array of integers             | Indexes of tasks this task depends on (dependency graph) |
-
-### Dependency constraints
-
-The dependency graph must be acyclic: there must be no loop in task dependencies (a task cannot depend on itself, directly or transitively). Creating a task that would introduce a cycle must raise an exception.
-
-### Task availability
-
-A task is **available** when it is not `Done` and every index in its `depends_on` refers to a task whose state is `Done`.
+Former versions of the library also kept a specification (`spec.md`) and tasks (`tasks/`) there. Such projects still open: these files and the keys `spec_state` and `tasks` are ignored and left alone.
 
 ## Document chain: principles
 
@@ -147,20 +121,13 @@ There is no "modified" status: changes are computed from fingerprints (short has
 
 Use properties wherever possible so client code stays Pythonic.
 
-### Spec and tasks
+### Project
 
 | Call | Behavior |
 |------|----------|
 | `create_or_get_project(name) -> Project` | Create the project, or return the existing one |
-| `project.create_specification(content: str)` | Create `spec.md`. If it already exists, throw an exception |
-| `project.specification` | Spec content as `str`, or `None` if no spec exists |
-| `project.approve_specification()` | Set `spec_state` to `Approved`. Raises `ValueError` if no spec exists |
+| `project.name`, `project.path` | Name and folder of the project |
 | `project.lock()` | Context manager grouping several calls, see Concurrency |
-| `project.create_task(content: str, depends_on: list[int])` | Create the next task, depending on the given indexes |
-| `project.tasks` | All tasks |
-| `project.available_tasks` | All available tasks (see above) |
-| `task.change_state(state: str)` | Set a non-`Done` string state. Raises if the task is `Done` |
-| `task.mark_as_done()` | Set the task state to `Done` |
 
 ### Document chain
 
@@ -273,7 +240,7 @@ doc.update({"PROP-01": {"status": "obsolete"}})             # keeps text and sou
 
 ### Notes
 
-Stories use lowercase statuses: compare with `story.is_done`, not with the exported `DONE`, which is the `Done` state of tasks.
+To know whether a story is done, use `story.is_done`.
 
 `from agentic_project import *` is used by clients: add to `__all__` only what is useful, under unambiguous names.
 
@@ -445,7 +412,7 @@ Exit codes: 0 without errors (warnings allowed), 1 if the project has errors, 2 
 
 ## Persistence rule
 
-Every modification must be written to the persisted files (`project.json`, `spec.md`, `tasks/task_{N}.md`, or the Markdown files of the document chain) immediately, with `write_atomic`. In-memory state must never diverge from disk.
+Every modification must be written to the persisted files (`project.json` or the Markdown files of the document chain) immediately, with `write_atomic`. In-memory state must never diverge from disk.
 
 ## Concurrency
 
@@ -474,7 +441,7 @@ Hold `lock()` for the time of a few calls, never while an agent works, and never
 
 | Module | Role |
 |---|---|
-| `project.py`, `task.py`, `storage.py` | `Project` facade, tasks, `project.json` validation and atomic writes |
+| `project.py`, `storage.py` | `Project` facade, `project.json` validation and atomic writes |
 | `layout.py`, `identifiers.py`, `headers.py` | File names, identifier syntax, allowed header keys and values |
 | `front_matter.py`, `items.py`, `snapshot.py` | Reading: YAML header, needs and rules, whole project |
 | `approval.py`, `documents.py` | Fingerprints and approval, documents |

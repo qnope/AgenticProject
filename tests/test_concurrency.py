@@ -26,6 +26,12 @@ def together(*actions):
         return [f.result(timeout=60) for f in [pool.submit(run, a) for a in actions]]
 
 
+def with_empty_prd(name):
+    project = create_or_get_project(name)
+    project.write_prd([])
+    return project
+
+
 def python(code):
     return subprocess.Popen(
         [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
@@ -33,22 +39,18 @@ def python(code):
 
 
 # -- threads -------------------------------------------------------------------
-def test_tasks_created_by_threads_are_all_kept():
+def test_project_created_by_several_threads():
     def work():
         project = create_or_get_project("P")  # creation itself is a race
-        return [project.create_task(f"by {threading.get_ident()} {n}").index for n in range(5)]
+        with project.lock():
+            if project.prd is None:
+                project.write_prd([])
+        return project.prd.update([f"by {threading.get_ident()}"])
 
-    indexes = sorted(i for done in together(*[work] * WORKERS) for i in done)
-    tasks = create_or_get_project("P").tasks
-    assert indexes == list(range(5 * WORKERS)) == [t.index for t in tasks]
-    assert all(t.name == t.content for t in tasks)
-
-
-def test_task_states_changed_by_threads_are_all_kept():
+    created = sorted(i for ids in together(*[work] * WORKERS) for i in ids)
     p = create_or_get_project("P")
-    tasks = [p.create_task(str(n)) for n in range(WORKERS)]
-    together(*[t.mark_as_done for t in tasks])
-    assert all(t.is_done for t in tasks)
+    assert p.name == "P" and created == [n.id for n in p.needs]
+    assert len(created) == WORKERS
 
 
 def test_stories_created_by_threads_have_distinct_identifiers():
@@ -119,21 +121,21 @@ def test_needs_added_by_threads_are_all_kept():
 
 
 def test_lock_is_released_after_an_error_and_can_be_nested():
-    p = create_or_get_project("P")
+    p = with_empty_prd("P")
     with pytest.raises(RuntimeError):
         with p.lock(), create_or_get_project("P").lock():
-            p.create_task("a")
+            p.prd.update(["a"])
             raise RuntimeError
-    together(lambda: p.create_task("b"))
-    assert len(p.tasks) == 2
+    together(lambda: p.prd.update(["b"]))
+    assert len(p.needs) == 2
 
 
 def test_a_locked_project_makes_only_its_own_users_wait():
-    p, other = create_or_get_project("P"), create_or_get_project("Q")
+    p, other = with_empty_prd("P"), with_empty_prd("Q")
     with ThreadPoolExecutor(2) as pool:
         with p.lock():
-            pool.submit(other.create_task, "free").result(timeout=30)
-            waiting = pool.submit(p.create_task, "waits")
+            pool.submit(other.prd.update, ["free"]).result(timeout=30)
+            waiting = pool.submit(p.prd.update, ["waits"])
             time.sleep(0.2)
             assert not waiting.done()
         waiting.result(timeout=30)
@@ -144,7 +146,7 @@ def test_locking_leaves_no_file_behind(root):
     with p.lock():
         pass
     if os.name == "posix":
-        assert sorted(x.name for x in root.rglob("*")) == ["P", "project.json", "tasks"]
+        assert sorted(x.name for x in root.rglob("*")) == ["P", "project.json"]
 
 
 # -- processes -----------------------------------------------------------------
@@ -155,7 +157,6 @@ def test_processes_do_not_overwrite_each_other():
         "p = create_or_get_project('monopoly')\n"
         "input()\n"
         "for n in range(8):\n"
-        "    p.create_task('x')\n"
         "    p.create_story('proprietes', 'x', '', ['PROP-01'])\n"
     )
     workers = [python(code) for _ in range(4)]
@@ -165,11 +166,11 @@ def test_processes_do_not_overwrite_each_other():
     for worker in workers:
         worker.communicate(timeout=60)
         assert worker.returncode == 0
-    assert len(p.tasks) == len(p.stories) == 32
+    assert len(p.stories) == 32
 
 
 def test_lock_of_a_killed_process_is_released():
-    p = create_or_get_project("P")
+    p = with_empty_prd("P")
     holder = python(
         "from agentic_project import create_or_get_project\n"
         "with create_or_get_project('P').lock():\n"
@@ -178,30 +179,30 @@ def test_lock_of_a_killed_process_is_released():
     )
     assert holder.stdout.readline() == "held\n"
     with ThreadPoolExecutor(1) as pool:
-        waiting = pool.submit(p.create_task, "after")
+        waiting = pool.submit(p.prd.update, ["after"])
         time.sleep(0.2)
         blocked = not waiting.done()
         holder.kill()
         holder.communicate(timeout=30)
         waiting.result(timeout=30)
-    assert blocked and len(p.tasks) == 1
+    assert blocked and len(p.needs) == 1
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
 @pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
 def test_forked_child_does_not_inherit_the_lock():
-    p = create_or_get_project("P")
+    p = with_empty_prd("P")
     with p.lock():
         pid = os.fork()
         if pid == 0:  # the child must wait for its parent, then get its turn
             try:
-                p.create_task("child")
+                p.prd.update(["child"])
                 os._exit(0)
             finally:
                 os._exit(1)
         time.sleep(0.3)
-        assert p.tasks == []
-        p.create_task("parent")
+        assert p.needs == []
+        p.prd.update(["parent"])
     deadline = time.monotonic() + 30
     while (status := os.waitpid(pid, os.WNOHANG))[0] == 0 and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -209,4 +210,4 @@ def test_forked_child_does_not_inherit_the_lock():
         os.kill(pid, 9)
         os.waitpid(pid, 0)
         pytest.fail("the child never got the lock")
-    assert status[1] == 0 and [t.name for t in p.tasks] == ["parent", "child"]
+    assert status[1] == 0 and [n.text for n in p.needs] == ["parent", "child"]

@@ -1,4 +1,4 @@
-"""Core of the library: projects, tasks and their persistence."""
+"""Core of the library: the project and its persistence."""
 from __future__ import annotations
 
 import json
@@ -12,12 +12,7 @@ from .art_project import ArtBranch
 from .check import STAGE_ALL, check
 from .documents import Document, ElementsDocument, FunctionalDocument
 from .elements import Elements
-from .errors import (
-    CyclicDependencyError,
-    InvalidProjectError,
-    ProjectNotFoundError,
-    SpecAlreadyExistsError,
-)
+from .errors import InvalidProjectError, ProjectNotFoundError
 from .headers import FEATURE_STORY, FUNCTIONAL, PRD, TECHNICAL
 from .identifiers import next_identifier
 from .items import Need, Rule
@@ -29,14 +24,9 @@ from .snapshot import Snapshot, require_valid
 from .storage import read_text, validate, write_atomic
 from .stories import UserStory
 from .story_writing import create_story
-from .task import DONE, Task
 from .writing import ProjectObject, write_object
 
 ENV_ROOT = "AGENTIC_PROJECTS_PATH"
-
-SPEC_NOT_CREATED = "NotCreated"
-SPEC_DRAFT = "Draft"
-SPEC_APPROVED = "Approved"
 
 
 def projects_root() -> Path:
@@ -47,9 +37,8 @@ def projects_root() -> Path:
 class Project(ArtBranch):
     """A handle on a project directory.
 
-    The handle holds no state of its own: every read goes to `project.json`
-    (validated each time) and every change is a read-modify-write of it, so
-    several handles on the same project always agree with the disk.
+    The handle holds no state of its own: every access reads the files again,
+    so several handles on the same project always agree with the disk.
 
     Each call holds the project's lock while it reads several files or writes,
     so threads and processes can share a project. Use `lock()` to make several
@@ -67,13 +56,6 @@ class Project(ArtBranch):
     @property
     def _json_path(self) -> Path:
         return self._path / "project.json"
-
-    @property
-    def _spec_path(self) -> Path:
-        return self._path / "spec.md"
-
-    def _task_path(self, index: int) -> Path:
-        return self._path / "tasks" / f"task_{index}.md"
 
     def lock(self) -> AbstractContextManager[None]:
         """Keep other threads and processes out during a `with` block.
@@ -96,93 +78,12 @@ class Project(ArtBranch):
         validate(data)
         write_atomic(self._json_path, json.dumps(data, indent=2) + "\n")
 
-    @locked
-    def _update_task(self, index: int, state: str) -> None:
-        data = self._read()
-        data["tasks"][index]["state"] = state
-        self._save(data)
-
     # -- API ---------------------------------------------------------------
     @property
     def name(self) -> str:
         return self._read()["name"]
 
-    @property
-    def spec_state(self) -> str:
-        return self._read()["spec_state"]
-
-    @property
-    def specification(self) -> str | None:
-        try:
-            return read_text(self._spec_path)
-        except FileNotFoundError:
-            return None
-
-    @locked
-    def create_specification(self, content: str) -> None:
-        if not isinstance(content, str):
-            raise TypeError("content must be a string")
-        if self._spec_path.exists():
-            raise SpecAlreadyExistsError(f"{self._spec_path} already exists")
-        data = self._read()
-        data["spec_state"] = SPEC_DRAFT
-        validate(data)
-        write_atomic(self._spec_path, content)
-        self._save(data)
-
-    @locked
-    def approve_specification(self) -> None:
-        # Check the file rather than spec_state, which may lag behind it
-        # after an interrupted create_specification().
-        if not self._spec_path.exists():
-            raise ValueError("No specification to approve")
-        data = self._read()
-        data["spec_state"] = SPEC_APPROVED
-        self._save(data)
-
-    @locked
-    def create_task(
-        self, content: str, depends_on: list[int] | None = None, name: str | None = None
-    ) -> Task:
-        if not isinstance(content, str):
-            raise TypeError("content must be a string")
-        if name is not None and not isinstance(name, str):
-            raise TypeError("name must be a string")
-        data = self._read()
-        depends = list(depends_on or [])
-        index = len(data["tasks"])
-        for d in depends:
-            if isinstance(d, bool) or not isinstance(d, int):
-                raise TypeError("depends_on must contain integers")
-            if d == index:
-                raise CyclicDependencyError("A task cannot depend on itself")
-            if d < 0 or d > index:
-                raise CyclicDependencyError(f"Unknown task index {d}")
-        depends = sorted(set(depends))
-        if name is None:
-            first = next((l.strip() for l in content.splitlines() if l.strip()), "")
-            name = first.lstrip("#").strip() or f"Task {index}"
-        data["tasks"].append({"name": name, "state": "Todo", "depends_on": depends})
-        validate(data)  # reject before the task file is written
-        write_atomic(self._task_path(index), content)
-        self._save(data)
-        return Task(self, index)
-
-    @property
-    def tasks(self) -> list[Task]:
-        return [Task(self, i) for i in range(len(self._read()["tasks"]))]
-
-    @property
-    def available_tasks(self) -> list[Task]:
-        ts = self._read()["tasks"]
-        return [
-            Task(self, i)
-            for i, t in enumerate(ts)
-            if t["state"] != DONE and all(ts[d]["state"] == DONE for d in t["depends_on"])
-        ]
-
     # -- document chain --------------------------------------------------------
-    # Everything below reads and writes Markdown files only, never project.json.
     @locked
     def write(self, content: ProjectObject) -> Document | UserStory:
         """Save a PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc... in its file.
@@ -395,12 +296,9 @@ def create_or_get_project(name: str) -> Project:
     if (path / "project.json").exists():
         project._read()  # validate now so a corrupt project fails here
         return project
-    (path / "tasks").mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=True)
     with project.lock():
         if project._json_path.exists():  # another thread or process was faster
             return project
-        # A spec.md left over without project.json (interrupted creation, manual
-        # deletion) is still a spec: don't claim it was never created.
-        spec_state = SPEC_DRAFT if project._spec_path.exists() else SPEC_NOT_CREATED
-        project._save({"name": name, "spec_state": spec_state, "tasks": []})
+        project._save({"name": name})
     return project

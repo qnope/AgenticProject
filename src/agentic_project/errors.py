@@ -1,17 +1,9 @@
 class InvalidProjectError(Exception):
-    """project.json does not match the schema or is inconsistent."""
+    """project.json is not valid JSON or does not match the schema."""
 
 
 class CyclicDependencyError(ValueError):
-    """A task dependency would introduce a cycle (or is invalid)."""
-
-
-class SpecAlreadyExistsError(Exception):
-    """spec.md already exists."""
-
-
-class TaskDoneError(Exception):
-    """The task is Done, its state can no longer change."""
+    """A story dependency would introduce a cycle."""
 
 
 class DocumentFormatError(ValueError):
