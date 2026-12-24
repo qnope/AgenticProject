@@ -1,4 +1,4 @@
-"""Schema validation and file helpers shared by Project and Task."""
+"""Schema validation and file helpers shared by the whole library."""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import jsonschema
 
-from .errors import CyclicDependencyError, InvalidProjectError
+from .errors import InvalidProjectError
 
 
 @lru_cache(maxsize=None)
@@ -28,36 +28,6 @@ def validate(data: dict) -> None:
         _validator().validate(data)
     except jsonschema.ValidationError as e:
         raise InvalidProjectError(f"Invalid project.json: {e.message}") from e
-    check_acyclic(data["tasks"])
-
-
-def check_acyclic(tasks: list[dict]) -> None:
-    n = len(tasks)
-    for i, t in enumerate(tasks):
-        for d in t["depends_on"]:
-            # JSON Schema's "integer" accepts 1.0; indexes must be real ints.
-            if isinstance(d, bool) or not isinstance(d, int):
-                raise InvalidProjectError(f"Task {i} has a non-integer dependency {d!r}")
-            if not 0 <= d < n:
-                raise CyclicDependencyError(f"Task {i} depends on unknown task {d}")
-    state = [0] * n  # 0 = unvisited, 1 = in progress, 2 = done
-    for start in range(n):
-        if state[start]:
-            continue
-        stack = [(start, iter(tasks[start]["depends_on"]))]
-        state[start] = 1
-        while stack:
-            node, it = stack[-1]
-            for dep in it:
-                if state[dep] == 1:
-                    raise CyclicDependencyError(f"Dependency cycle involving task {dep}")
-                if state[dep] == 0:
-                    state[dep] = 1
-                    stack.append((dep, iter(tasks[dep]["depends_on"])))
-                    break
-            else:
-                state[node] = 2
-                stack.pop()
 
 
 def read_text(path: Path) -> str:

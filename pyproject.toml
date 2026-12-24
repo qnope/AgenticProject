@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agentic-project"
 version = "0.1.0"
-description = "Manage agentic projects: a spec and dependency-ordered tasks persisted to disk."
+description = "Manage agentic projects: a chain of documents from the PRD to the user stories, persisted to disk."
 readme = "CLAUDE.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
