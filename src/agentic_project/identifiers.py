@@ -2,35 +2,29 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 NEED_PREFIX = "PRD"
 ASSET_PREFIX = "ART"  # of the assets, and of the stories that make them
+TECHNICAL_PREFIX = "TECH"  # of the technical stories that belong to no functional domain
 
 NEED = "need"
 RULE = "rule"
 ASSET = "asset"
 STORY = "story"
 
-_PREFIX = r"[A-Z][A-Z0-9]*"
+PREFIX = r"[A-Z][A-Z0-9]*"
 # At least two digits, zero-padded to two only: one number has one spelling.
-_NUMBER = r"(?:0[1-9]|[1-9][0-9]+)"
-_PREFIX_RE = re.compile(_PREFIX)
-_COUNTER_RE = re.compile(rf"{_PREFIX}(?:-S)?")
-_ID_RE = re.compile(rf"({_PREFIX})-(S?)({_NUMBER})")
-
-
-def is_prefix(value: object) -> bool:
-    return isinstance(value, str) and _PREFIX_RE.fullmatch(value) is not None
+IDENTIFIER = rf"{PREFIX}-S?(?:0[1-9]|[1-9][0-9]+)"
 
 
 def kind_of(identifier: object) -> str | None:
     """NEED, RULE, ASSET or STORY, or None when this is not an identifier."""
-    match = _ID_RE.fullmatch(identifier) if isinstance(identifier, str) else None
-    if match is None:
+    if not isinstance(identifier, str) or not re.fullmatch(IDENTIFIER, identifier):
         return None
-    if match[2]:
+    if "-S" in identifier:
         return STORY
-    return {NEED_PREFIX: NEED, ASSET_PREFIX: ASSET}.get(match[1], RULE)
+    return {NEED_PREFIX: NEED, ASSET_PREFIX: ASSET}.get(prefix_of(identifier), RULE)
 
 
 def prefix_of(identifier: str) -> str:
@@ -38,17 +32,16 @@ def prefix_of(identifier: str) -> str:
     return identifier.partition("-")[0]
 
 
-def sort_key(identifier: str) -> tuple[str, int, str]:
+def sort_key(identifier: str) -> tuple[str, int]:
     """Order identifiers by number, so that PROP-99 comes before PROP-100."""
     head = identifier.rstrip("0123456789")
-    digits = identifier[len(head):]
-    return head, int(digits) if digits else -1, identifier
+    return head, int(identifier[len(head):] or -1)
 
 
-def next_identifier(prefix: str, used: set[str]) -> str:
+def next_identifier(prefix: str, used: Iterable[str]) -> str:
     """The number after the highest one used with `prefix` ("PRD", "PROP" or "PROP-S")."""
-    if not isinstance(prefix, str) or not _COUNTER_RE.fullmatch(prefix):
+    if not re.fullmatch(rf"{PREFIX}(-S)?", prefix):
         raise ValueError(f"Invalid identifier prefix: {prefix!r}")
     head = prefix if prefix.endswith("-S") else f"{prefix}-"
-    numbers = [n for h, n, _ in map(sort_key, used) if h == head]
+    numbers = [number for other, number in map(sort_key, used) if other == head]
     return f"{head}{max(numbers, default=0) + 1:02d}"

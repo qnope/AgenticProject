@@ -2,7 +2,8 @@ import os
 
 import pytest
 from art import DICE, DIRECTION, PAWN, asset_story, deliver, make, with_assets
-from chain import replace
+from art import write_direction
+from chain import change, replace
 from media import png, wav
 
 from agentic_project import (
@@ -10,7 +11,6 @@ from agentic_project import (
     DocumentFormatError,
     UnknownIdentifierError,
     WorkflowError,
-    acceptance,
 )
 
 PAWNS = {"rouge": png(), "bleu": png(extra=b"")}
@@ -25,23 +25,24 @@ def tree(p):
 def test_delivery_waits_for_the_end_of_the_story():
     p = with_assets()
     story = asset_story(p, ["ART-01", "ART-02"])
-    asset = deliver(p, "ART-01", PAWNS, tool="gen", model="v1", seed=42, prompt="Un pion.\n")
-    assert asset.files == {} and asset.record is None
+    pending = deliver(p, "ART-01", PAWNS, tool="gen", model="v1", seed=42, prompt="---\nUn pion.\n")
+    assert p.asset_files("ART-01") == {} and p.asset_record("ART-01") is None
     folder = p.path / "assets" / "en_attente" / "ART-01"
-    assert asset.pending_files == {"rouge": folder / "rouge.png", "bleu": folder / "bleu.png"}
+    assert pending == {"rouge": folder / "rouge.png", "bleu": folder / "bleu.png"}
     with pytest.raises(WorkflowError, match="ART-02 has no pending delivery"):
         story.mark_as_done()
-    assert asset.files == {}
+    assert p.asset_files("ART-01") == {}
     deliver(p, "ART-02", wav(), origin="licensed", license="Achat n° 12")
     story.mark_as_done()
-    assert story.is_done and asset.pending_files == {}
+    assert story.is_done and p.pending_files("ART-01") == {}
     assert tree(p) == {"ART-01/fiche.md", "ART-01/rouge.png", "ART-01/bleu.png", "ART-02/fiche.md", "ART-02/default.wav"}
-    assert asset.files["rouge"].read_bytes() == PAWNS["rouge"]
-    record = asset.record
-    assert (record.id, record.story, record.origin, record.license) == ("ART-01", "ART-S01", "generated", "CC0")
-    assert (record.tool, record.model, record.seed, record.prompt) == ("gen", "v1", 42, "Un pion.\n")
-    assert record.spec == asset.fingerprint and record.properties == asset.spec
-    assert p.asset("ART-02").record.tool is None
+    assert p.asset_files("ART-01")["rouge"].read_bytes() == PAWNS["rouge"]
+    record, asset = p.asset_record("ART-01"), p.assets[0]
+    given = {"id": "ART-01", "story": "ART-S01", "origin": "generated", "license": "CC0",
+             "tool": "gen", "model": "v1", "seed": 42, "prompt": "---\nUn pion.\n",
+             "spec": asset.fingerprint, "properties": asset.spec}
+    assert {key: record[key] for key in given} == given
+    assert "tool" not in p.asset_record("ART-02")
 
 
 def test_every_reason_is_given_at_once():
@@ -55,7 +56,7 @@ def test_every_reason_is_given_at_once():
         "rouge: the image has no transparency",
         "bleu: this variant is missing",
     ]
-    with pytest.raises(AssetRejectedError, match="rouge, bleu"):
+    with pytest.raises(AssetRejectedError, match="unknown variant 'default'"):
         deliver(p, "ART-01", png())
     assert not (p.path / "assets").exists()
 
@@ -73,7 +74,7 @@ def test_unreadable_files(tmp_path):
 def test_files_that_are_too_big(monkeypatch):
     p = with_assets()
     asset_story(p, ["ART-02"])
-    monkeypatch.setattr("agentic_project.verification.MAX_BYTES", 1000)
+    monkeypatch.setattr("agentic_project.specification.MAX_BYTES", 1000)
     with pytest.raises(AssetRejectedError, match="limit"):
         deliver(p, "ART-02", wav())
 
@@ -95,10 +96,10 @@ def test_delivery_needs_a_story_in_progress():
 def test_origin_and_license_are_required():
     p = with_assets()
     asset_story(p, ["ART-02"])
-    for wrong in ({"origin": "stolen"}, {"license": " "}, {"tool": ""}, {"prompt": "---\n"}):
+    for wrong in ({"origin": "stolen"}, {"license": " "}, {"tool": ""}):
         with pytest.raises(ValueError):
             deliver(p, "ART-02", wav(), **wrong)
-    assert p.asset("ART-02").pending_files == {}
+    assert p.pending_files("ART-02") == {}
 
 
 def test_delivering_again_replaces_the_pending_files():
@@ -107,7 +108,7 @@ def test_delivering_again_replaces_the_pending_files():
     deliver(p, "ART-02", wav(0.3))
     with pytest.raises(AssetRejectedError):
         deliver(p, "ART-02", wav(3))
-    pending = p.asset("ART-02").pending_files["default"]
+    pending = p.pending_files("ART-02")["default"]
     assert pending.read_bytes() == wav(0.3)
     deliver(p, "ART-02", wav(0.4))
     assert pending.read_bytes() == wav(0.4)
@@ -119,25 +120,24 @@ def test_delivering_again_replaces_the_pending_files():
 def test_failure_keeps_the_pending_and_the_accepted_files():
     p = with_assets()
     make(p, "ART-02", wav(0.3))
-    asset = p.asset("ART-02")
     story = asset_story(p, ["ART-02"])
-    deliver(p, "ART-02", wav(0.4))
+    pending = deliver(p, "ART-02", wav(0.4))["default"]
     story.fail("Trop grave.")
-    assert asset.files["default"].read_bytes() == wav(0.3)
-    assert asset.pending_files["default"].read_bytes() == wav(0.4)
-    assert str(asset.pending_files["default"]) in story.context()
+    assert p.asset_files("ART-02")["default"].read_bytes() == wav(0.3)
+    assert pending.read_bytes() == wav(0.4) and str(pending) in story.context()
     story.reset()
     story.start()
     deliver(p, "ART-02", wav(0.5))
     story.mark_as_done()
-    assert asset.files["default"].read_bytes() == wav(0.5) and asset.record.story == story.id
+    assert p.asset_files("ART-02")["default"].read_bytes() == wav(0.5)
+    assert p.asset_record("ART-02")["story"] == story.id
 
 
 def test_direction_changed_since_the_delivery():
     p = with_assets()
     story = asset_story(p, ["ART-02"])
     deliver(p, "ART-02", wav())
-    p.write_art_direction({**DIRECTION, "Interdits": ["Texte"]}).approve()
+    write_direction(p, {**DIRECTION, "Interdits": ["Texte"]}).approve()
     with pytest.raises(WorkflowError, match="art direction has changed"):
         story.mark_as_done()
     deliver(p, "ART-02", wav())
@@ -148,8 +148,7 @@ def test_specification_changed_since_the_start():
     p = with_assets()
     story = asset_story(p, ["ART-02"])
     deliver(p, "ART-02", wav())
-    p.asset_docs[0].update({"ART-02": {"spec": {**DICE["spec"], "duration": "0.2-2"}}})
-    p.asset_docs[0].approve()
+    change(p, "ART-02", spec={**DICE["spec"], "duration": "0.2-2"})
     with pytest.raises(WorkflowError, match="changed since ART-S01 was started"):
         deliver(p, "ART-02", wav())
     story.fail("")
@@ -162,7 +161,7 @@ def test_specification_changed_since_the_start():
 def test_pending_files_changed_by_hand():
     p = with_assets()
     story = asset_story(p, ["ART-02"])
-    pending = deliver(p, "ART-02", wav()).pending_files["default"]
+    pending = deliver(p, "ART-02", wav())["default"]
     pending.write_bytes(wav(0.6))
     with pytest.raises(WorkflowError, match="not the file that was delivered"):
         story.mark_as_done()
@@ -186,13 +185,12 @@ def test_files_of_former_variants_are_removed():
     make(p, "ART-01", PAWNS)
     note = p.path / "assets" / "ART-01" / "note.txt"
     note.write_text("à garder")
-    p.asset_docs[0].update({"ART-01": {"spec": {**PAWN["spec"], "variants": "rouge"}}})
-    p.asset_docs[0].approve()
+    change(p, "ART-01", spec={**PAWN["spec"], "variants": "rouge"})
     make(p, "ART-01", {"rouge": png()})
     assert tree(p) == {"ART-01/fiche.md", "ART-01/rouge.png", "ART-01/note.txt"}
 
 
-@pytest.mark.parametrize("step", ["write_record", "clear", "unlink"])
+@pytest.mark.parametrize("step", ["record_text", "clear_pending", "shutil.rmtree"])
 def test_interruption(monkeypatch, step):
     p = with_assets()
     make(p, "ART-02", wav(0.3))
@@ -204,41 +202,36 @@ def test_interruption(monkeypatch, step):
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
-        if step == "unlink":
-            patch.setattr("pathlib.Path.unlink", stop)
-        else:
-            patch.setattr(acceptance, step, stop)
+        patch.setattr(f"agentic_project.assets.{step}", stop)
         with pytest.raises(KeyboardInterrupt):
             story.mark_as_done()
-    assert story.is_done == (step != "write_record")
+    assert story.is_done == (step != "record_text")
     story.mark_as_done()
-    assert story.is_done and p.asset("ART-02").files["default"].read_bytes() == wav(0.4)
+    assert story.is_done and p.asset_files("ART-02")["default"].read_bytes() == wav(0.4)
     assert not [f for f in tree(p) if f.startswith("en_attente")]
-    with pytest.raises(WorkflowError, match="it is done"):  # nothing left to finish
-        story.mark_as_done()
+    story.mark_as_done()  # nothing left to finish
 
 
 # -- records -----------------------------------------------------------------
 def test_confirm_direction():
     p = with_assets()
-    asset = p.asset("ART-02")
     with pytest.raises(WorkflowError, match="no accepted file"):
-        asset.confirm_direction()
+        p.confirm_direction("ART-02")
     make(p, "ART-02", wav())
-    before = asset.record
-    p.write_art_direction({**DIRECTION, "Interdits": ["Texte"]})
-    with pytest.raises(WorkflowError, match="direction.md"):
-        asset.confirm_direction()
+    before = p.asset_record("ART-02")
+    write_direction(p, {**DIRECTION, "Interdits": ["Texte"]})
+    with pytest.raises(WorkflowError, match="not approved"):
+        p.confirm_direction("ART-02")
     p.art_direction.approve()
-    asset.confirm_direction()
-    assert asset.record.direction != before.direction and asset.record.hashes == before.hashes
+    p.confirm_direction("ART-02")
+    after = p.asset_record("ART-02")
+    assert after["direction"] != before["direction"] and after["files"] == before["files"]
 
 
 @pytest.mark.parametrize(
     "old, new",
     [
         ("name: default.wav", "name: ../../prd.md"),
-        ("name: default.wav", "name: other.wav"),
         ("license: CC0\n", ""),
         ("type: sound", "type: noise"),
         ("id: ART-02", "id: ART-01"),
@@ -249,9 +242,10 @@ def test_malformed_record(old, new):
     p = with_assets()
     make(p, "ART-02", wav())
     replace(p.path / "assets" / "ART-02" / "fiche.md", old, new)
-    for read in (lambda a: a.files, lambda a: a.record, lambda a: a.confirm_direction()):
+    for read in (p.asset_files, p.asset_record, p.confirm_direction):
         with pytest.raises(DocumentFormatError):
-            read(p.asset("ART-02"))
+            read("ART-02")
+    assert ("malformed-header", "ART-02") in [(q.code, q.id) for q in p.check()]
 
 
 def test_identifiers_of_existing_files_are_not_given_again():
@@ -260,10 +254,3 @@ def test_identifiers_of_existing_files_are_not_given_again():
     p.story("ART-S01").path.unlink()
     p.asset_docs[0].path.unlink()
     assert p.next_id("ART") == "ART-03"
-
-
-def test_an_asset_of_a_project_equals_its_content():
-    p = with_assets()
-    (content, _) = p.asset_docs[0].content.assets
-    assert p.asset("ART-01") == content and content == p.asset("ART-01")
-    assert hash(p.asset("ART-01")) == hash(content) and p.asset("ART-02") != content

@@ -1,248 +1,169 @@
-"""Reads the Markdown files of a project, collecting faults instead of stopping."""
+"""The contents of a project as they are now, each kind of file read once, on demand."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+import re
+from collections.abc import Iterable
 from functools import cached_property
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from . import front_matter
-from .errors import DocumentFormatError
-from .headers import ART_DIRECTION, ASSETS, BACKLOG, FUNCTIONAL, PRD, TECHNICAL, header_faults
-from .identifiers import ASSET, ASSET_PREFIX, NEED, RULE, kind_of
-from .items import Asset, Need, Rule, parse_items
-from .layout import (
-    ART_DIR,
-    ART_DIRECTION_FILE,
-    ASSETS_DIR,
-    BACKLOG_DIR,
-    FUNCTIONAL_DIR,
-    INDEX_FILE,
-    INVENTORY_DIR,
-    PRD_FILE,
-    REFERENCES_DIR,
-    TECHNICAL_DIR,
+from .documents import (
+    ArtDirectionDoc,
+    AssetDoc,
+    Document,
+    FunctionalDoc,
+    PrdDoc,
+    TechnicalDoc,
 )
-from .problems import ERROR, CheckProblem
-from .storage import file_hash, read_text
+from .elements import Element
+from .errors import ERROR, CheckProblem, DocumentFormatError
+from .identifiers import IDENTIFIER, sort_key
+from .layout import ART_DIR, FUNCTIONAL_DIR, INDEX_FILE, REFERENCES_DIR, TECHNICAL_DIR
+from .stories import StoryDoc
+from .storage import file_hash
 
-_LINKS = (
-    "covers", "removes", "uses", "depends_on", "started_rules", "approved_needs", "approved_rules",
-)
-_ELEMENTS = {PRD: NEED, FUNCTIONAL: RULE, ASSETS: ASSET}  # what each kind of file defines
+if TYPE_CHECKING:
+    from pathlib import Path
 
+    from .project import Project
 
-@dataclass
-class ParsedFile:
-    kind: str
-    path: Path
-    file: str  # relative to the project, with "/" separators
-    header: dict | None = None  # None when it is malformed
-    key_lines: dict[str, int] = field(default_factory=dict)
-    body: str = ""
-    body_line: int = 1
-    items: list = field(default_factory=list)  # Need, Rule or Asset
-    broken_ids: set[str] = field(default_factory=set)  # defined by a malformed line or header
-    problems: list[CheckProblem] = field(default_factory=list)
-
-    @property
-    def ids(self) -> set[str]:
-        """Identifiers this file defines, properly or not."""
-        own = {self.header["id"]} if self.kind == BACKLOG and self.header else set()
-        return own | {i.id for i in self.items} | self.broken_ids
-
-    def line_of(self, key: str) -> int:
-        return self.key_lines.get(key, 1)
-
-    def fault(self, code: str, message: str, line: int, identifier: str | None = None) -> None:
-        self.problems.append(CheckProblem(ERROR, code, identifier, self.file, line, message))
-
-
-def parse_file(root: Path, path: Path, kind: str) -> ParsedFile:
-    file = path.relative_to(root).as_posix()
-    try:
-        return parse_text(read_text(path), kind, path, file)
-    except UnicodeDecodeError as e:
-        parsed = ParsedFile(kind, path, file)
-        own_id = _id_from_name(path, kind)
-        parsed.broken_ids.update({own_id} if own_id else ())
-        line = e.object[: e.start].count(b"\n") + 1
-        parsed.fault("malformed-file", "the file is not valid UTF-8", line, own_id)
-        return parsed
-
-
-def _id_from_name(path: Path, kind: str) -> str | None:
-    return path.stem if kind == BACKLOG and kind_of(path.stem) else None
-
-
-def parse_text(text: str, kind: str, path: Path, file: str) -> ParsedFile:
-    parsed = ParsedFile(kind, path, file)
-    own_id = _id_from_name(path, kind)
-    if own_id:
-        parsed.broken_ids.add(own_id)  # until the header proves to be valid
-    header, parsed.body, parsed.body_line = front_matter.split(text)
-    data: dict = {}
-    if header is None:
-        parsed.fault("malformed-header", "the file must start with a `---` YAML header", 1, own_id)
-    else:
-        try:
-            data, parsed.key_lines = front_matter.parse(header)
-        except front_matter.FrontMatterError as e:
-            parsed.fault("malformed-header", str(e), e.line, own_id)
-        else:
-            faults = header_faults(kind, data)
-            for key, code, message in faults:
-                parsed.fault(code, message, parsed.line_of(str(key)), own_id)
-            if not faults:
-                parsed.header = data
-                parsed.broken_ids.clear()
-    if kind in _ELEMENTS:
-        prefix = data.get("prefix") if isinstance(data.get("prefix"), str) else None
-        prefix = ASSET_PREFIX if kind == ASSETS else prefix
-        found = parse_items(parsed.body, _ELEMENTS[kind], parsed.file, parsed.body_line, prefix)
-        parsed.items = found.items
-        parsed.broken_ids |= found.broken_ids
-        parsed.problems += found.problems
-    return parsed
-
-
-def require_valid(files: Iterable[ParsedFile]) -> None:
-    problems = [p for f in files for p in f.problems]
-    if problems:
-        raise DocumentFormatError(problems)
-
-
-def require_consistent(snapshot: Snapshot) -> None:
-    """A file generated from half-read documents would hide elements: refuse instead."""
-    require_valid(snapshot.files)
-    if duplicates := list(snapshot.duplicates()):
-        raise DocumentFormatError(duplicates)
-
-
-def document_paths(root: Path, kind: str) -> list[Path]:
-    """The files of one kind, without the generated indexes."""
-    if kind == PRD:
-        paths = [root / PRD_FILE]
-    elif kind == TECHNICAL:
-        paths = list((root / TECHNICAL_DIR).glob("*.md"))
-    elif kind == ART_DIRECTION:
-        paths = [root / ART_DIR / ART_DIRECTION_FILE]
-    elif kind == ASSETS:
-        paths = list((root / ART_DIR / INVENTORY_DIR).glob("*.md"))
-    else:
-        paths = list((root / (FUNCTIONAL_DIR if kind == FUNCTIONAL else BACKLOG_DIR)).rglob("*.md"))
-    generated = {root / FUNCTIONAL_DIR / INDEX_FILE, root / TECHNICAL_DIR / INDEX_FILE}
-    return sorted(p for p in paths if p.is_file() and p not in generated)
-
-
-def reference_paths(root: Path) -> list[Path]:
-    """Images and sounds of reference, without the hidden files of the system."""
-    base = root / ART_DIR / REFERENCES_DIR
-    return sorted(
-        p
-        for p in base.rglob("*")
-        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(base).parts)
-    )
+DOCUMENTS = (PrdDoc, FunctionalDoc, TechnicalDoc, ArtDirectionDoc, AssetDoc)
+_GENERATED = (f"{FUNCTIONAL_DIR}/{INDEX_FILE}", f"{TECHNICAL_DIR}/{INDEX_FILE}")
 
 
 class Snapshot:
-    """The project's Markdown files as they are now; each kind is read once, on demand."""
+    """Reading raises DocumentFormatError if a file of the kind asked for is malformed."""
 
-    def __init__(self, root: Path) -> None:
-        self.root = root
+    def __init__(self, project: Project) -> None:
+        self.project = project
+        self.root = project.path
+        self._documents: dict[type[Document], list[Document]] = {}
 
-    def _files(self, kind: str) -> list[ParsedFile]:
-        return [parse_file(self.root, p, kind) for p in document_paths(self.root, kind)]
+    # -- files -----------------------------------------------------------------
+    def read(self, kind: type[Document]) -> list[Document]:
+        """Every document of a class, sorted by path."""
+        if kind not in self._documents:
+            documents, problems = [], []
+            generated = [self.root / file for file in _GENERATED]
+            for path in sorted(p for p in self.root.glob(kind.PATTERN) if p not in generated):
+                try:
+                    documents.append(kind.read(self.project, path))
+                except DocumentFormatError as e:
+                    problems += e.problems
+            if problems:
+                raise DocumentFormatError(problems)
+            self._documents[kind] = documents
+        return self._documents[kind]
+
+    @property
+    def prd(self) -> PrdDoc | None:
+        return next(iter(self.read(PrdDoc)), None)
+
+    @property
+    def functional(self) -> list[FunctionalDoc]:
+        return self.read(FunctionalDoc)
+
+    @property
+    def technical(self) -> list[TechnicalDoc]:
+        return self.read(TechnicalDoc)
+
+    @property
+    def direction(self) -> ArtDirectionDoc | None:
+        return next(iter(self.read(ArtDirectionDoc)), None)
+
+    @property
+    def inventories(self) -> list[AssetDoc]:
+        return self.read(AssetDoc)
 
     @cached_property
-    def prd(self) -> ParsedFile | None:
-        return next(iter(self._files(PRD)), None)
-
-    @cached_property
-    def functional(self) -> list[ParsedFile]:
-        return self._files(FUNCTIONAL)
-
-    @cached_property
-    def technical(self) -> list[ParsedFile]:
-        return self._files(TECHNICAL)
-
-    @cached_property
-    def direction(self) -> ParsedFile | None:
-        return next(iter(self._files(ART_DIRECTION)), None)
-
-    @cached_property
-    def inventories(self) -> list[ParsedFile]:
-        return self._files(ASSETS)
+    def stories(self) -> dict[str, StoryDoc]:
+        """By identifier, archived ones included."""
+        if problems := self.duplicates(StoryDoc):
+            raise DocumentFormatError(problems)
+        return {s.id: s for s in sorted(self.read(StoryDoc), key=lambda s: sort_key(s.id))}
 
     @cached_property
     def references(self) -> dict[str, str]:
-        """Fingerprint of each reference file, by its path in the references folder."""
-        base = self.root / ART_DIR / REFERENCES_DIR
-        paths = reference_paths(self.root)
-        return {p.relative_to(base).as_posix(): file_hash(p)[:12] for p in paths}
+        """Fingerprint of each visible file of the references folder, by its path there."""
+        paths = {p.relative_to(self._references).as_posix(): p for p in self.reference_paths}
+        return {name: file_hash(path)[:12] for name, path in paths.items()}
 
     @property
-    def art(self) -> list[ParsedFile]:
-        """Documents of the artistic branch, none if the project does without it."""
-        return ([self.direction] if self.direction else []) + self.inventories
-
-    @cached_property
-    def stories(self) -> list[ParsedFile]:
-        return self._files(BACKLOG)
+    def reference_paths(self) -> list[Path]:
+        found = (p for p in self._references.rglob("*") if p.is_file())
+        return sorted(p for p in found if "/." not in f"/{p.relative_to(self._references).as_posix()}")
 
     @property
-    def files(self) -> list[ParsedFile]:
-        prd = [self.prd] if self.prd else []
-        return prd + self.functional + self.technical + self.art + self.stories
+    def _references(self) -> Path:
+        return self.root / ART_DIR / REFERENCES_DIR
+
+    # -- elements ----------------------------------------------------------------
+    @cached_property
+    def needs(self) -> dict[str, Element]:
+        return self._elements(PrdDoc)
 
     @cached_property
-    def needs(self) -> dict[str, Need]:
-        """Well-formed needs by identifier; the first definition wins."""
-        return _first_by_id(self.prd.items if self.prd else [])
+    def rules(self) -> dict[str, Element]:
+        return self._elements(FunctionalDoc)
 
     @cached_property
-    def rules(self) -> dict[str, Rule]:
-        return _first_by_id(r for f in self.functional for r in f.items)
+    def assets(self) -> dict[str, Element]:
+        return self._elements(AssetDoc)
 
-    @cached_property
-    def assets(self) -> dict[str, Asset]:
-        return _first_by_id(a for f in self.inventories for a in f.items)
+    def _elements(self, kind: type[Document]) -> dict[str, Element]:
+        """Elements by identifier, in the order of the files; the first definition wins."""
+        found: dict[str, Element] = {}
+        for document in self.read(kind):
+            for element in document.elements:
+                found.setdefault(element.id, element)
+        return found
+
+    def defining(self, identifiers: Iterable[str]) -> list[Document]:
+        """The documents that define some of these elements."""
+        wanted = set(identifiers)
+        documents = [d for kind in DOCUMENTS for d in self.read(kind)]
+        return [d for d in documents if any(e.id in wanted for e in d.elements)]
+
+    def dependencies(self, identifiers: Iterable[str]) -> set[str]:
+        """These stories and all those they depend on, directly or not."""
+        found: set[str] = set()
+        waiting = list(identifiers)
+        while waiting:
+            current = waiting.pop()
+            if current in self.stories and current not in found:
+                found.add(current)
+                waiting += self.stories[current].depends_on
+        return found
 
     @property
     def used_ids(self) -> set[str]:
-        """Every identifier defined anywhere, or cited by a link."""
-        used: set[str] = set()
-        for parsed in self.files:
-            used |= parsed.ids
-            if parsed.kind == BACKLOG:
-                used.add(parsed.path.stem)
-            for item in parsed.items:
-                used.update(getattr(item, "sources", ()))
-            for key in _LINKS:
-                used.update((parsed.header or {}).get(key, ()))
-        # Files outlive an inventory deleted by hand.
-        used.update(p.name for p in (self.root / ASSETS_DIR).glob("**/ART-*") if kind_of(p.name))
-        return used
+        """Every identifier met in a text or in the name of a file, even malformed ones."""
+        paths = [*self.root.rglob("*.md")]
+        names = " ".join(p.relative_to(self.root).as_posix() for p in paths)
+        texts = [p.read_text("utf-8", errors="replace") for p in paths]
+        return set(re.findall(rf"\b{IDENTIFIER}\b", " ".join([names, *texts])))
 
-    def duplicates(self, files: list[ParsedFile] | None = None) -> Iterator[CheckProblem]:
+    # -- control -----------------------------------------------------------------
+    @property
+    def has_art(self) -> bool:
+        """Whether the PRD states an artistic intention, or the folder of the branch exists."""
+        states_it = self.prd is not None and self.prd.art_direction is not None
+        return states_it or (self.root / ART_DIR).is_dir()
+
+    def duplicates(self, kind: type[Document]) -> list[CheckProblem]:
         """One problem for each definition of an identifier after the first one."""
         first: dict[str, str] = {}
-        for parsed in self.files if files is None else files:
-            if parsed.kind == BACKLOG:
-                own = [(parsed.header["id"], parsed.line_of("id"))] if parsed.header else []
-            else:
-                own = [(i.id, i.line) for i in parsed.items]
-            for identifier, line in own:
-                where = f"{parsed.file}:{line}"
-                if identifier in first:
-                    message = f"already defined at {first[identifier]}"
-                    yield CheckProblem(ERROR, "duplicate-id", identifier, parsed.file, line, message)
-                else:
-                    first[identifier] = where
+        problems = []
+        for document in self.read(kind):
+            for item in [document] if kind is StoryDoc else document.elements:
+                line = None if kind is StoryDoc else item.line
+                if item.id in first:
+                    message = f"already defined in {first[item.id]}"
+                    problem = CheckProblem(ERROR, "duplicate-id", item.id, document.file, line, message)
+                    problems.append(problem)
+                first.setdefault(item.id, document.file if line is None else f"{document.file}:{line}")
+        return problems
 
-
-def _first_by_id(items: Iterable) -> dict:
-    result: dict = {}
-    for item in items:
-        result.setdefault(item.id, item)
-    return result
+    def require_consistent(self) -> None:
+        """What is generated from ambiguous documents would hide elements: refuse instead."""
+        if problems := [p for kind in (*DOCUMENTS, StoryDoc) for p in self.duplicates(kind)]:
+            raise DocumentFormatError(problems)

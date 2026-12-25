@@ -85,12 +85,11 @@ def project_lock(directory: Path) -> Iterator[None]:
 
 
 def locked(method):
-    """Run a method of a Project, or of a handle on one, under the project's lock."""
+    """Run a method of a Project, or of an object read from one, under the project's lock."""
 
     @wraps(method)
     def wrapper(self, *args, **kwargs):
-        project = getattr(self, "_project", self)
-        with project_lock(project.path):
+        with self.lock():
             return method(self, *args, **kwargs)
 
     return wrapper

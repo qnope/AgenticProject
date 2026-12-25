@@ -3,8 +3,9 @@ import os
 import stat
 
 import pytest
+from chain import add, write_prd
 
-from agentic_project import InvalidProjectError, create_or_get_project, projects_root
+from agentic_project import Element, InvalidProjectError, PrdDoc, create_or_get_project, projects_root
 
 
 def read_json(root, name="P"):
@@ -58,7 +59,7 @@ def test_project_with_former_tasks_and_specification_still_opens(root):
         (root / "P" / name).write_text(text)
     p = create_or_get_project("P")
     assert p.name == "P"
-    p.write_prd(["Un besoin."]).approve()
+    write_prd(p, "- **PRD-01** [active]: Un besoin.\n").approve()
     assert p.check("prd") == []
     assert {name: (root / "P" / name).read_text() for name in files} == files
 
@@ -66,15 +67,15 @@ def test_project_with_former_tasks_and_specification_still_opens(root):
 def test_two_handles_do_not_overwrite_each_other():
     p1 = create_or_get_project("P")
     p2 = create_or_get_project("P")
-    p1.write_prd(["from p1"])
-    assert p2.prd.update(["from p2"]) == ["PRD-02"]
+    write_prd(p1, "- **PRD-01** [active]: from p1\n")
+    assert add(p2, PrdDoc, Element("from p2")) == ["PRD-02"]
     assert [n.text for n in p1.needs] == ["from p1", "from p2"]
     assert p1 == p2 and p1.needs == p2.needs
 
 
 def test_files_respect_umask(root):
     p = create_or_get_project("P")
-    p.write_prd([])
+    write_prd(p, "").approve()
     old = os.umask(0o022)
     os.umask(old)
     expected = 0o666 & ~old

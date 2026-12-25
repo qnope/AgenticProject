@@ -3,7 +3,7 @@ import subprocess
 import sys
 
 import pytest
-from chain import replace, with_docs
+from chain import new_story, replace, with_docs, write_functional, write_prd
 
 from agentic_project.cli import main
 
@@ -11,15 +11,15 @@ from agentic_project.cli import main
 @pytest.fixture
 def project():
     p = with_docs()
-    p.create_story("proprietes", "Acheter", "", ["PROP-01"])
-    p.create_story("proprietes", "Loyer", "", ["PROP-04"], depends_on=["PROP-S01"])
+    new_story(p, "proprietes", "Acheter", "", ["PROP-01"])
+    new_story(p, "proprietes", "Loyer", "", ["PROP-04"], depends_on=["PROP-S01"])
     return p
 
 
 def test_check(project, capsys):
     assert main(["check", "monopoly"]) == 0
     assert capsys.readouterr().out == "0 error(s), 0 warning(s)\n"
-    project.create_story("technique", "Squelette", "", kind="technical")
+    new_story(project, "technique", "Squelette", kind="technical")
     assert main(["check", "monopoly"]) == 0
     assert "0 error(s), 1 warning(s)" in capsys.readouterr().out
     replace(project.prd.path, "PRD-04** [active]", "PRD-04**")
@@ -56,9 +56,9 @@ def test_matrix(project, capsys):
 
 
 def test_matrix_table_shows_unlinked_elements(project, capsys):
-    project.write_prd(project.prd.body + "- **PRD-05** [active]: Seul.\n").approve()
+    write_prd(project, project.prd.body + "- **PRD-05** [active]: Seul.\n").approve()
     rules = project.functional_docs[0].body + "- **PROP-05** [active]: Orpheline.\n"
-    project.write_functional_doc("proprietes", "PROP", rules)
+    write_functional(project, "proprietes", "PROP", rules)
     assert main(["matrix", "monopoly"]) == 0
     out = capsys.readouterr().out
     assert "| PRD-05 | active | - | - | - | - |" in out
@@ -68,7 +68,7 @@ def test_matrix_table_shows_unlinked_elements(project, capsys):
 def test_matrix_of_a_malformed_project(project, capsys):
     replace(project.prd.path, "status: approved", "status: oui")
     assert main(["matrix", "monopoly"]) == 1
-    assert "prd.md:2" in capsys.readouterr().err
+    assert "prd.md:1: error: invalid `status` 'oui'" in capsys.readouterr().err
     assert not (project.path / "matrice.json").exists()
 
 

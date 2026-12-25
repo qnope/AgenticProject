@@ -5,10 +5,9 @@ import argparse
 import json
 import sys
 
-from .check import STAGE_ALL, STAGES
-from .errors import DocumentFormatError, ProjectNotFoundError, UnknownIdentifierError
-from .matrix import matrix_table
-from .problems import ERROR
+from .check import STAGES
+from .errors import ERROR, DocumentFormatError, UnknownIdentifierError
+from .matrix import matrix_tables
 from .project import Project, get_project
 
 EXIT_OK = 0
@@ -22,7 +21,7 @@ def _parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser("check", help="report the problems of a project")
     check.add_argument("project", help="project name")
-    check.add_argument("--stage", choices=STAGES, default=STAGE_ALL)
+    check.add_argument("--stage", choices=STAGES, default="all")
     check.add_argument("--json", action="store_true", help="print a JSON list of problems")
     check.set_defaults(run=_check)
 
@@ -50,29 +49,25 @@ def _check(project: Project, args: argparse.Namespace) -> int:
 
 
 def _matrix(project: Project, args: argparse.Namespace) -> int:
-    print(matrix_table(project.write_matrix()), end="")
+    print(matrix_tables(project.write_matrix()), end="")
     return EXIT_OK
 
 
 def _impact(project: Project, args: argparse.Namespace) -> int:
     found = project.impact(args.id)
-    rules = {r.id: r for r in project.rules}
     print("Documents:")
     for file in found["documents"]:
         print(f"- {file}")
-    print("Rules:")
-    for identifier in found["rules"]:
-        rule = rules[identifier]
-        print(f"- {identifier} [{rule.status}]: {' '.join(rule.text.split())}")
-    if "assets" in found:
-        print("Assets:")
-        for identifier in found["assets"]:
-            asset = project.asset(identifier)
-            print(f"- {identifier} [{asset.status}]: {' '.join(asset.text.split())}")
+    for title, elements in (("Rules", project.rules), ("Assets", project.assets)):
+        if title.casefold() in found:
+            print(f"{title}:")
+        for element in elements:
+            if element.id in found.get(title.casefold(), ()):
+                print(f"- {element.id} [{element.status}]: {' '.join(element.text.split())}")
     print("Stories:")
-    for identifier in found["stories"]:
-        story = project.story(identifier)
-        print(f"- {identifier} [{story.status}]: {story.title}")
+    for story in project.stories:
+        if story.id in found["stories"]:
+            print(f"- {story.id} [{story.status}]: {story.title}")
     return EXIT_OK
 
 
@@ -80,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)  # exits with EXIT_USAGE by itself
     try:
         project = get_project(args.project)
-    except (ProjectNotFoundError, ValueError) as e:
+    except (UnknownIdentifierError, ValueError) as e:
         print(e, file=sys.stderr)
         return EXIT_USAGE
     try:
