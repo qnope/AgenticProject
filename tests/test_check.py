@@ -1,7 +1,8 @@
 import json
 
 import pytest
-from chain import PRD, PROPRIETES, replace, with_docs, with_prd
+from chain import PRD, PROPRIETES, finish, new_story, replace, with_docs, with_prd
+from chain import write_functional, write_prd, write_technical
 
 from agentic_project import (
     CheckProblem,
@@ -17,8 +18,8 @@ SINGLE_NEED = "- **PRD-01** [active]: a\n"
 def project():
     """A project without any problem: two needs, two rules, two stories."""
     p = with_docs()
-    p.create_story("proprietes", "Acheter", "", ["PROP-01"])
-    p.create_story("proprietes", "Loyer", "", ["PROP-04"], depends_on=["PROP-S01"], touches=["donnees"])
+    new_story(p, "proprietes", "Acheter", "", ["PROP-01"])
+    new_story(p, "proprietes", "Loyer", "", ["PROP-04"], depends_on=["PROP-S01"], touches=["donnees"])
     assert p.check() == []
     return p
 
@@ -31,13 +32,8 @@ def codes(p, stage="all"):
     return [(q.code, q.id) for q in p.check(stage)]
 
 
-def finish(story):
-    story.start()
-    story.mark_as_done()
-
-
 def rewrite_rules(p, body, name=None):
-    p.write_functional_doc("proprietes", "PROP", body, name=name).approve()
+    write_functional(p, "proprietes", "PROP", body, name=name).approve()
 
 
 # -- errors ------------------------------------------------------------------
@@ -45,7 +41,7 @@ def test_missing_documents():
     p = create_or_get_project("vide")
     assert found(p, "prd") == [("error", "missing-document", None, "prd.md", None)]
     assert codes(p) == [("missing-document", None)] * 2
-    p.write_prd("# T\n").approve()
+    write_prd(p, "# T\n").approve()
     assert p.check("prd") == []
     assert found(p, "functional") == [("error", "missing-document", None, "technique", None)]
 
@@ -53,19 +49,19 @@ def test_missing_documents():
 def test_malformed_header_and_lines_are_all_reported():
     p = project()
     replace(p.prd.path, "- **PRD-03** [active]", "- **PRD-03**")
-    replace(p.functional_docs[0].path, "domain: proprietes", "domaine: proprietes")
-    replace(p.functional_docs[0].path, "PROP-01** [active]", "PROP-01** [actif]")
-    replace(p.story("PROP-S02").path, "status: todo", "status: fini")
-    fmt = [q for q in p.check() if q.code in ("malformed-header", "malformed-item", "unknown-status")]
-    assert [(q.code, q.id, q.file) for q in fmt] == [
-        ("malformed-item", "PRD-03", "prd.md"),
-        ("malformed-header", None, "fonctionnel/proprietes.md"),  # no `domain`
-        ("malformed-header", None, "fonctionnel/proprietes.md"),  # unknown `domaine`
-        ("unknown-status", "PROP-01", "fonctionnel/proprietes.md"),
-        ("unknown-status", "PROP-S02", "backlog/proprietes/PROP-S02.md"),
+    functional, story = p.functional_docs[0].path, p.story("PROP-S02").path
+    replace(functional, "domain: proprietes", "domaine: proprietes")
+    replace(functional, "PROP-01** [active]", "PROP-01** [actif]")
+    replace(story, "status: todo", "status: fini")
+    malformed = [
+        ("error", "malformed-item", "PRD-03", "prd.md", 8),
+        ("error", "malformed-header", None, "fonctionnel/proprietes.md", 1),  # no `domain`
+        ("error", "malformed-header", None, "fonctionnel/proprietes.md", 1),  # unknown `domaine`
+        ("error", "unknown-status", None, "backlog/proprietes/PROP-S02.md", 1),
     ]
-    # A malformed element is not reported a second time as missing.
-    assert not [q for q in p.check() if q.code.startswith("unknown-id")]
+    assert found(p) == malformed and found(p, "functional") == malformed[:3]
+    replace(functional, "domaine: proprietes", "domain: proprietes")
+    assert ("error", "unknown-status", "PROP-01", "fonctionnel/proprietes.md", 11) in found(p)
 
 
 def test_duplicate_ids():
@@ -73,7 +69,7 @@ def test_duplicate_ids():
     (p.path / "fonctionnel" / "copie.md").write_bytes(p.functional_docs[0].path.read_bytes())
     story = p.story("PROP-S01").path
     story.with_name("copie.md").write_bytes(story.read_bytes())
-    p.write_prd(PRD + "- **PRD-03** [active]: Encore.\n")
+    write_prd(p, PRD + "- **PRD-03** [active]: Encore.\n")
     duplicates = [(q.id, q.file) for q in p.check() if q.code == "duplicate-id"]
     assert duplicates == [
         ("PRD-03", "prd.md"),
@@ -95,29 +91,29 @@ def test_links_to_unknown_or_wrong_kind():
     assert links == [
         ("error", "unknown-id", "PROP-04", rule, 12),
         ("error", "wrong-link-type", "PROP-04", rule, 12),
-        ("error", "unknown-id", "PROP-S02", story, 6),
-        ("error", "wrong-link-type", "PROP-S02", story, 6),
-        ("error", "unknown-id", "PROP-S02", story, 7),
-        ("error", "wrong-link-type", "PROP-S02", story, 8),
+        ("error", "unknown-id", "PROP-S02", story, None),  # PROP-98
+        ("error", "unknown-id", "PROP-S02", story, None),  # PROP-99
+        ("error", "wrong-link-type", "PROP-S02", story, None),  # PRD-03
+        ("error", "wrong-link-type", "PROP-S02", story, None),  # PROP-01
     ]
 
 
 def test_need_without_active_rule():
     p = project()
-    p.write_prd(PRD + "- **PRD-05** [active]: Oublié.\n- **PRD-06** [obsolete]: Non.\n").approve()
+    write_prd(p, PRD + "- **PRD-05** [active]: Oublié.\n- **PRD-06** [obsolete]: Non.\n").approve()
     assert found(p) == [("error", "need-without-rule", "PRD-05", "prd.md", 10)]
     assert codes(p, "prd") == []
 
 
 def test_rule_without_source():
     p = project()
-    rewrite_rules(p, PROPRIETES + "- **PROP-05** [obsolete]: Inventée.\n")
+    write_functional(p, "proprietes", "PROP", PROPRIETES + "- **PROP-05** [obsolete]: Inventée.\n")
     assert codes(p) == [("rule-without-source", "PROP-05")]
 
 
 def test_rule_whose_sources_are_all_obsolete():
     p = project()
-    p.write_prd(PRD.replace("PRD-04** [active]", "PRD-04** [obsolete]")).approve()
+    write_prd(p, PRD.replace("PRD-04** [active]", "PRD-04** [obsolete]")).approve()
     assert codes(p, "functional") == [("rule-without-active-source", "PROP-04")]
 
 
@@ -166,17 +162,17 @@ def test_unfinished_story_covering_obsolete_or_removing_active_rule():
 
 def test_obsolete_rule_already_developed():
     p = project()
-    p.write_prd(PRD.replace("PRD-04** [active]", "PRD-04** [obsolete]")).approve()
+    write_prd(p, PRD.replace("PRD-04** [active]", "PRD-04** [obsolete]")).approve()
     finish(p.story("PROP-S01"))
     finish(p.story("PROP-S02"))
     rewrite_rules(p, OBSOLETE_RULE)
     assert codes(p) == [("rule-not-removed", "PROP-04")]
-    removal = p.create_story("proprietes", "Retirer", "", removes=["PROP-04"])
+    removal = new_story(p, "proprietes", "Retirer", "", removes=["PROP-04"])
     assert p.check() == []
     finish(removal)
     assert p.check() == []
     # Bringing the rule back must not make PROP-S02 count again.
-    p.write_prd(PRD).approve()
+    write_prd(p, PRD).approve()
     rewrite_rules(p, PROPRIETES)
     assert codes(p) == [("reactivated-rule", "PROP-04")]
 
@@ -184,8 +180,8 @@ def test_obsolete_rule_already_developed():
 def test_unknown_dependency_and_cycles():
     p = project()
     replace(p.story("PROP-S01").path, "depends_on: []", "depends_on: [PROP-S02]")
-    p.create_story("proprietes", "En aval", "", ["PROP-01"], depends_on=["PROP-S01"])
-    p.create_story("proprietes", "Seule", "", ["PROP-01"])
+    new_story(p, "proprietes", "En aval", "", ["PROP-01"], depends_on=["PROP-S01"])
+    new_story(p, "proprietes", "Seule", "", ["PROP-01"])
     replace(p.story("PROP-S04").path, "depends_on: []", "depends_on: [PROP-S04]")
     replace(p.story("PROP-S01").path, "[PROP-S02]", "[PROP-S02, PROP-S42]")
     problems = p.check()
@@ -200,14 +196,14 @@ def test_unknown_dependency_and_cycles():
 def test_document_modified_after_approval():
     p = project()
     replace(p.technical_docs[0].path, "# Données", "# Data")
-    assert found(p) == [("error", "modified-after-approval", None, "technique/donnees.md", 2)]
+    assert found(p) == [("error", "modified-after-approval", None, "technique/donnees.md", None)]
 
 
 def test_need_changed_since_the_document_was_approved():
     p = project()
-    p.write_prd(PRD.replace("un loyer", "un gros loyer")).approve()
+    write_prd(p, PRD.replace("un loyer", "un gros loyer")).approve()
     assert found(p, "functional") == [
-        ("error", "need-changed", "PRD-04", "fonctionnel/proprietes.md", 4)
+        ("error", "need-changed", "PRD-04", "fonctionnel/proprietes.md", None)
     ]
     p.functional_docs[0].approve()
     assert p.check() == []
@@ -226,7 +222,7 @@ def test_prefix_conflict():
 # -- warnings ----------------------------------------------------------------
 def test_partly_obsolete_sources():
     p = with_prd("- **PRD-01** [active]: a\n- **PRD-02** [obsolete]: b\n")
-    p.write_technical_doc("stack", "").approve()
+    write_technical(p, "stack", "").approve()
     rewrite_rules(p, "- **PROP-01** [active] (PRD-01, PRD-02): x\n")
     assert found(p, "functional") == [
         ("warning", "partly-obsolete-sources", "PROP-01", "fonctionnel/proprietes.md", 8)
@@ -235,7 +231,7 @@ def test_partly_obsolete_sources():
 
 def test_foreign_prefix():
     p = project()
-    p.write_functional_doc("prison", "PRI", "- **PAR-01** [obsolete] (PRD-03): x\n").approve()
+    write_functional(p, "prison", "PRI", "- **PAR-01** [obsolete] (PRD-03): x\n").approve()
     assert [(q.severity, q.code, q.id) for q in p.check()] == [("warning", "foreign-prefix", "PAR-01")]
 
 
@@ -243,22 +239,22 @@ def test_unknown_technical_document():
     p = project()
     p.technical_docs[0].path.rename(p.path / "technique" / "modele.md")
     assert found(p) == [
-        ("warning", "unknown-document", "PROP-S02", "backlog/proprietes/PROP-S02.md", 9)
+        ("warning", "unknown-document", "PROP-S02", "backlog/proprietes/PROP-S02.md", None)
     ]
 
 
 def test_rule_cited_by_too_many_stories():
     p = project()
     for _ in range(4):
-        p.create_story("proprietes", "Encore", "", ["PROP-01"])
+        new_story(p, "proprietes", "Encore", "", ["PROP-01"])
     assert p.check() == []
-    p.create_story("proprietes", "Encore", "", ["PROP-01"])
+    new_story(p, "proprietes", "Encore", "", ["PROP-01"])
     assert [(q.severity, q.code, q.id) for q in p.check()] == [("warning", "large-rule", "PROP-01")]
 
 
 def test_too_many_active_rules_in_a_file():
     p = with_prd(SINGLE_NEED)
-    p.write_technical_doc("stack", "").approve()
+    write_technical(p, "stack", "").approve()
     lines = [f"- **PROP-{n:02d}** [active] (PRD-01): r{n}\n" for n in range(1, 21)]
     rewrite_rules(p, "".join(lines) + "- **PROP-30** [obsolete] (PRD-01): x\n")
     assert p.check("functional") == []
@@ -268,7 +264,7 @@ def test_too_many_active_rules_in_a_file():
 
 def test_technical_stories_are_listed():
     p = project()
-    p.create_story("technique", "Squelette", "", kind="technical")
+    new_story(p, "technique", "Squelette", "", kind="technical")
     (problem,) = p.check()
     assert (problem.severity, problem.code, problem.id) == ("warning", "technical-story", "TECH-S01")
     assert "Squelette" in problem.message
@@ -285,7 +281,7 @@ def test_problem_object():
 
 def test_errors_come_before_warnings():
     p = project()
-    p.create_story("technique", "Squelette", "", kind="technical")
+    new_story(p, "technique", "Squelette", "", kind="technical")
     replace(p.technical_docs[0].path, "# Données", "# Data")
     assert [q.severity for q in p.check()] == ["error", "warning"]
 
@@ -328,7 +324,7 @@ def test_matrix():
 
 def test_write_matrix_and_indexes():
     p = project()
-    p.write_functional_doc("prison", "PRI", "# Prison | visite\n", name="cas-1")
+    write_functional(p, "prison", "PRI", "# Prison | visite\n", name="cas-1")
     assert p.write_matrix() == p.matrix() == json.loads((p.path / "matrice.json").read_text("utf-8"))
     index = (p.path / "fonctionnel" / "index.md").read_text("utf-8")
     assert "| [prison/cas-1.md](prison/cas-1.md) | Prison \\| visite | draft |\n" in index
@@ -357,8 +353,8 @@ def test_matrix_refuses_malformed_or_ambiguous_projects():
 
 def test_impact():
     p = project()
-    p.create_story("proprietes", "En aval", "", ["PROP-04"], depends_on=["PROP-S02"])
-    p.create_story("proprietes", "Ailleurs", "", ["PROP-04"])
+    new_story(p, "proprietes", "En aval", "", ["PROP-04"], depends_on=["PROP-S02"])
+    new_story(p, "proprietes", "Ailleurs", "", ["PROP-04"])
     assert p.impact("PRD-03") == {
         "documents": ["fonctionnel/proprietes.md"],
         "rules": ["PROP-01"],

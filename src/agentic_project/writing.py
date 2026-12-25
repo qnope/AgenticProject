@@ -1,83 +1,121 @@
-"""Saving of the objects of `objects.py` in a project."""
+"""`Project.write()`: numbering, control and saving of a document or a story."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Union
+import copy
+from dataclasses import replace
+from typing import TYPE_CHECKING
 
-from .art_documents import write_art_object
-from .art_objects import ArtDirectionDoc, AssetDoc
-from .composition import default_title
-from .documents import (
-    Document,
-    element_reader,
-    write_functional_doc,
-    write_prd,
-    write_technical_doc,
-)
-from .headers import is_functional_prefix
-from .identifiers import NEED, NEED_PREFIX, RULE
-from .layout import check_functional_domain
-from .objects import FunctionalDoc, PrdDoc, StoryDoc, TechnicalDoc
+from .documents import Document, FunctionalDoc
+from .elements import as_elements
+from .errors import UnknownIdentifierError, WorkflowError
+from .headers import ASSET_STORY, DRAFT, FAILED, TECHNICAL_STORY, TODO
+from .identifiers import ASSET_PREFIX, TECHNICAL_PREFIX, next_identifier
+from .layout import ART_DOMAIN, TECHNICAL_DOMAIN, markdown_name
 from .snapshot import Snapshot
-from .stories import UserStory, get_story
-from .story_writing import create_story, rewrite_story
+from .storage import write_atomic
+from .stories import StoryDoc
+from .workflow import check_links, check_sources, require_approved
 
 if TYPE_CHECKING:
     from .project import Project
 
-ProjectObject = Union[PrdDoc, FunctionalDoc, TechnicalDoc, StoryDoc, ArtDirectionDoc, AssetDoc]
+
+def write(project: Project, doc: Document) -> None:
+    """Save `doc`, then make it hold what its file holds."""
+    if not isinstance(doc, Document):
+        raise TypeError(f"expected a document or a story, not {type(doc).__name__}")
+    snapshot = Snapshot(project)
+    new = copy.copy(doc)  # `doc` stays as it is if something is refused
+    new._project = project
+    if isinstance(new, StoryDoc):
+        _prepare_story(new, snapshot)
+        check_links(new, snapshot)
+    else:
+        _prepare_document(new, snapshot)
+        check_sources(new, snapshot)
+    require_approved(new, snapshot)
+    text = new.to_markdown()
+    path = new.path or project.path / new._location()
+    write_atomic(path, text)
+    vars(doc).update(vars(type(doc).read(project, path)))
 
 
-def write_object(project: Project, content: ProjectObject) -> Document | UserStory:
-    if isinstance(content, StoryDoc):
-        return _write_story(project, content)
-    if isinstance(content, (ArtDirectionDoc, AssetDoc)):
-        return write_art_object(project, content)
-    if isinstance(content, TechnicalDoc):
-        if not any(getattr(content, name) is not None for name in content.HEADINGS):
-            raise ValueError("a technical document needs at least one section")
-        return write_technical_doc(project, content.name, content.to_body(), None)
-    if isinstance(content, PrdDoc):
-        _require(content, ("problem", "users", "out_of_scope", "constraints", "success_criteria"))
-        reader = element_reader(Snapshot(project.path), NEED, NEED_PREFIX)
-        body = content.to_body(reader, default_title(project.path.name))
-        return write_prd(project, body, None, None)
-    if isinstance(content, FunctionalDoc):
-        check_functional_domain(content.domain)
-        _require(content, ("context", "journey", "error_cases", "out_of_scope"))
-        if not is_functional_prefix(content.prefix):
-            raise ValueError(f"Invalid or reserved prefix: {content.prefix!r}")
-        reader = element_reader(Snapshot(project.path), RULE, content.prefix)
-        body = content.to_body(reader)
-        return write_functional_doc(
-            project, content.domain, content.prefix, body, content.name, None, None
-        )
-    raise TypeError(f"cannot write a {type(content).__name__} in a project")
+# -- documents -----------------------------------------------------------------
+def _prepare_document(doc: Document, snapshot: Snapshot) -> None:
+    doc.status, doc.recorded = DRAFT, {}
+    path = doc.path or snapshot.root / doc._location()
+    same_kind = snapshot.read(type(doc))
+    former = next((d for d in same_kind if d.path == path), None)
+    others = [d for d in same_kind if d.path != path]
+    if isinstance(doc, FunctionalDoc):
+        _check_prefix(doc, others)
+    if doc.ELEMENTS:
+        _number(doc, snapshot)
+        kept = {e.id for d in (doc, *others) for e in d.elements}
+        if former and (lost := [e.id for e in former.elements if e.id not in kept]):
+            raise WorkflowError(
+                f"The new content of {former.file} drops {', '.join(lost)}: "
+                "keep every element, `obsolete` if it is abandoned"
+            )
 
 
-def _write_story(project: Project, content: StoryDoc) -> UserStory:
-    _require(content, ("notes",))
-    if not isinstance(content.sentence, str) or not content.sentence.strip():
-        raise ValueError("StoryDoc.sentence is empty")
-    if not content.criteria:
-        raise ValueError("StoryDoc.criteria is empty: a story needs an acceptance criterion")
-    links = (content.covers, content.removes, content.depends_on, content.touches, content.kind)
-    if content.id is None:
-        if content.domain is None:
-            raise ValueError("StoryDoc.domain is needed to create a story")
-        return create_story(
-            project, content.domain, content.title, content.to_body(), *links, (), None, None,
-            content.uses,
-        )
-    story = get_story(project, content.id)
-    if content.domain not in (None, story.domain):
-        raise ValueError(f"{content.id} belongs to {story.domain!r}, not to {content.domain!r}")
-    return rewrite_story(story, content.title, content.to_body(), *links, content.uses)
+def _number(doc: Document, snapshot: Snapshot) -> None:
+    """Give the next free identifiers to the new elements."""
+    elements = [replace(e) for e in as_elements(doc.elements)]
+    used = snapshot.used_ids | {e.id for e in elements if e.id}
+    for element in elements:
+        if element.id is None:
+            element.id = next_identifier(getattr(doc, "prefix", doc.PREFIX), used)
+            used.add(element.id)
+    ids = [e.id for e in elements]
+    if twice := {i for i in ids if ids.count(i) > 1}:
+        raise ValueError(f"given twice: {', '.join(sorted(twice))}")
+    setattr(doc, doc.ELEMENTS, elements)
 
 
-def _require(content: ProjectObject, names: tuple[str, ...]) -> None:
-    missing = [name for name in names if getattr(content, name) is None]
-    if missing:
-        raise ValueError(
-            f"{type(content).__name__} has no {', '.join(missing)}: "
-            "give [] when there is nothing to say"
-        )
+def _check_prefix(doc: FunctionalDoc, others: list[FunctionalDoc]) -> None:
+    for other in others:
+        if (other.domain == doc.domain) != (other.prefix == doc.prefix):
+            raise ValueError(
+                f"A domain has one prefix of its own, but {other.file} pairs "
+                f"{other.domain!r} with {other.prefix!r}"
+            )
+
+
+# -- stories -------------------------------------------------------------------
+def _prepare_story(story: StoryDoc, snapshot: Snapshot) -> None:
+    texts = [story.sentence or "", *(story.criteria or [""])]
+    if not all(text.strip() for text in texts):
+        raise ValueError("a story needs a sentence and at least one acceptance criterion")
+    for key in ("covers", "removes", "depends_on", "touches", "uses"):
+        if isinstance(getattr(story, key), str):
+            raise TypeError(f"{key} must be a list")
+        setattr(story, key, list(dict.fromkeys(getattr(story, key))))
+    story.touches = [markdown_name(name) for name in story.touches]
+    if story.id is None:
+        story.id = next_identifier(f"{_story_prefix(story, snapshot)}-S", snapshot.used_ids)
+        story.status, story.recorded, story.path = TODO, {}, None
+        return
+    former = snapshot.stories.get(story.id)
+    if former is None:
+        raise UnknownIdentifierError(f"No story {story.id}: leave out `id` to create one")
+    if former.status not in (TODO, FAILED):
+        raise WorkflowError(f"{story.id} is {former.status}: only {TODO} and {FAILED} stories change")
+    story.status, story.recorded, story.path = former.status, former.recorded, former.path
+    if story.id in snapshot.dependencies(story.depends_on):
+        raise WorkflowError(f"{story.id} would depend on itself")
+
+
+def _story_prefix(story: StoryDoc, snapshot: Snapshot) -> str:
+    if story.kind == ASSET_STORY:
+        story.domain = story.domain or ART_DOMAIN
+    if (story.kind == ASSET_STORY) != (story.domain == ART_DOMAIN):
+        raise ValueError(f"Asset stories, and only them, belong to the domain {ART_DOMAIN!r}")
+    if story.kind == ASSET_STORY:
+        return ASSET_PREFIX
+    if story.kind == TECHNICAL_STORY and story.domain == TECHNICAL_DOMAIN:
+        return TECHNICAL_PREFIX
+    for document in snapshot.functional:
+        if document.domain == story.domain:
+            return document.prefix
+    raise WorkflowError(f"No functional document for the domain {story.domain!r}")

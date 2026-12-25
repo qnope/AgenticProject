@@ -1,13 +1,14 @@
-"""What the YAML header of each kind of file must contain."""
+"""The YAML header at the top of each Markdown file, and what it must contain."""
 from __future__ import annotations
 
-import re
-from collections.abc import Callable
 from reprlib import repr as short_repr
 
-from . import specification
-from .identifiers import ASSET, ASSET_PREFIX, NEED_PREFIX, STORY, is_prefix, kind_of, prefix_of
-from .layout import RESERVED_DOMAINS, TECHNICAL_PREFIX, is_functional_domain, is_name
+import jsonschema
+import yaml
+
+from .errors import ERROR, CheckProblem, DocumentFormatError
+from .identifiers import ASSET_PREFIX, IDENTIFIER, NEED_PREFIX, PREFIX, TECHNICAL_PREFIX
+from .layout import NAME, RESERVED_DOMAINS
 
 # Kinds of files
 PRD = "prd"
@@ -15,201 +16,183 @@ FUNCTIONAL = "functional"
 TECHNICAL = "technical"
 ART_DIRECTION = "art_direction"
 ASSETS = "assets"
+STORY = "story"
 RECORD = "record"  # how the files of an asset were made
-BACKLOG = "story"
 
-# Document statuses
-DRAFT = "draft"
-APPROVED = "approved"
+# Statuses of documents, then of stories
+DRAFT, APPROVED = "draft", "approved"
+TODO, IN_PROGRESS, FAILED, DONE = "todo", "in_progress", "failed", "done"
 
-# Where the files of an asset come from
-ORIGINS = ("generated", "made", "licensed")
+# Kinds of stories
+FEATURE_STORY, TECHNICAL_STORY, ASSET_STORY = "feature", "technical", "asset"
 
-# Story statuses
-TODO = "todo"
-IN_PROGRESS = "in_progress"
-FAILED = "failed"
-DONE = "done"
-
-# Story kinds
-FEATURE_STORY = "feature"
-TECHNICAL_STORY = "technical"
-ASSET_STORY = "asset"
-STORY_KINDS = (FEATURE_STORY, TECHNICAL_STORY, ASSET_STORY)
-
-_Check = Callable[[object], "str | None"]  # returns what was expected, or None
+_FENCE = "---"
 
 
-def _one_of(*values: str) -> _Check:
-    return lambda v: None if v in values else " or ".join(values)
+# -- schemas: `description` is what the error messages say was expected --------
+def _text(description: str, pattern: str = "") -> dict:
+    return {"type": "string", "pattern": rf"^(?:{pattern})\Z" if pattern else "", "description": description}
 
 
-def _title(value: object) -> str | None:
-    ok = isinstance(value, str) and value.strip() and len(value.splitlines()) == 1
-    return None if ok else "a non-empty line of text"
+def _one_of(*values: str) -> dict:
+    return {"enum": list(values), "description": " or ".join(values)}
 
 
-def _text(value: object) -> str | None:
-    return None if isinstance(value, str) else "a text"
+def _list_of(items: dict, description: str) -> dict:
+    return {"type": "array", "items": items, "description": description}
 
 
-def _texts(value: object) -> str | None:
-    ok = isinstance(value, list) and all(isinstance(v, str) and v for v in value)
-    return None if ok else "a list of names"
+def _fingerprints(names: str = IDENTIFIER) -> dict:
+    return {
+        "type": "object",
+        "propertyNames": {"pattern": rf"^(?:{names})\Z"},
+        "additionalProperties": {"type": "string"},
+        "description": "a fingerprint for each name",
+    }
 
 
-def _identifiers(value: object) -> str | None:
-    ok = isinstance(value, list) and all(kind_of(v) for v in value)
-    return None if ok else "a list of identifiers, like [PROP-04]"
-
-
-def _fingerprints(value: object) -> str | None:
-    ok = isinstance(value, dict) and all(
-        kind_of(k) and isinstance(v, str) for k, v in value.items()
-    )
-    return None if ok else "a fingerprint for each identifier"
-
-
-def _asset_id(value: object) -> str | None:
-    return None if kind_of(value) == ASSET else "an asset identifier, like ART-12"
-
-
-_FILE_FORMATS = {f for formats in specification.FORMATS.values() for f in formats}
-
-
-def _files(value: object) -> str | None:
-    """The names are checked too, since files are read and copied by these names."""
-
-    def is_file(variant: object, entry: object) -> bool:
-        if not is_name(variant) or not isinstance(entry, dict) or set(entry) != {"name", "sha256"}:
-            return False
-        name, digest = entry["name"], entry["sha256"]
-        return (
-            isinstance(name, str)
-            and name in {f"{variant}.{extension}" for extension in _FILE_FORMATS}
-            and isinstance(digest, str)
-            and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
-        )
-
-    ok = isinstance(value, dict) and value and all(is_file(k, v) for k, v in value.items())
-    return None if ok else "for each variant, `name: VARIANT.FORMAT` and its `sha256`"
-
-
-def _properties(value: object) -> str | None:
-    try:
-        specification.from_values(value)
-    except (TypeError, ValueError) as e:
-        return f"a specification: {e}"
-    return None
-
-
-def _seed(value: object) -> str | None:
-    ok = isinstance(value, (int, str)) and not isinstance(value, bool)
-    return None if ok else "a number or a text"
-
-
-def _story_id(value: object) -> str | None:
-    return None if kind_of(value) == STORY else "a story identifier, like PROP-S12"
-
-
-def _domain(value: object) -> str | None:
-    if is_functional_domain(value):
-        return None
-    return f"a domain name that is not reserved ({', '.join(RESERVED_DOMAINS)} are)"
-
-
-def _named_fingerprints(value: object) -> str | None:
-    ok = isinstance(value, dict) and all(
-        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
-    )
-    return None if ok else "a fingerprint for each file"
+def _schema(required: dict, optional: dict) -> dict:
+    return {
+        "properties": {**required, **optional},
+        "required": list(required),
+        "additionalProperties": False,
+    }
 
 
 _RESERVED_PREFIXES = (NEED_PREFIX, TECHNICAL_PREFIX, ASSET_PREFIX)
-
-
-def is_functional_prefix(value: object) -> bool:
-    return is_prefix(value) and value not in _RESERVED_PREFIXES
-
-
-def _prefix(value: object) -> str | None:
-    if is_functional_prefix(value):
-        return None
-    return f"capital letters and digits, other than the reserved {', '.join(_RESERVED_PREFIXES)}"
-
-
-_REQUIRED: dict[str, dict[str, _Check]] = {
-    PRD: {"status": _one_of(DRAFT, APPROVED)},
-    FUNCTIONAL: {"domain": _domain, "prefix": _prefix, "status": _one_of(DRAFT, APPROVED)},
-    TECHNICAL: {"status": _one_of(DRAFT, APPROVED)},
-    ART_DIRECTION: {"status": _one_of(DRAFT, APPROVED)},
-    ASSETS: {"status": _one_of(DRAFT, APPROVED)},
-    BACKLOG: {
-        "id": _story_id,
-        "title": _title,
-        "kind": _one_of(*STORY_KINDS),
-        "status": _one_of(TODO, IN_PROGRESS, FAILED, DONE),
-    },
-    RECORD: {
-        "id": _asset_id,
-        "story": _story_id,
-        "files": _files,
-        "properties": _properties,  # the specification itself, `spec` is its fingerprint
-        "spec": _text,
-        "direction": _text,
-        "origin": _one_of(*ORIGINS),
-        "license": _title,
-    },
+_LINE = _text("a non-empty line of text", r"(?=.*\S)[^\r\n]+")
+_TEXT = _text("a text")
+_STORY_ID = _text("a story identifier, like PROP-S12", rf"(?=.*-S){IDENTIFIER}")
+_LINKS = _list_of({"type": "string", "pattern": rf"^{IDENTIFIER}\Z"}, "a list of identifiers, like [PROP-04]")
+_STATUS = {"status": _one_of(DRAFT, APPROVED)}
+_DOMAIN = _text(
+    f"a domain name that is not reserved ({', '.join(RESERVED_DOMAINS)} are)",
+    rf"(?!(?i:{'|'.join(RESERVED_DOMAINS)})\Z){NAME}",
+)
+_PREFIX = _text(
+    f"capital letters and digits, other than the reserved {', '.join(_RESERVED_PREFIXES)}",
+    rf"(?!(?:{'|'.join(_RESERVED_PREFIXES)})\Z){PREFIX}",
+)
+_FILES = {
+    "type": "object",
+    "minProperties": 1,
+    "propertyNames": {"pattern": rf"^{NAME}\Z"},
+    "additionalProperties": _schema(
+        # Files are read and copied by these names: no path is allowed.
+        {"name": _text("", rf"{NAME}\.[a-z0-9]+"), "sha256": _text("", "[0-9a-f]{64}")}, {}
+    ),
+    "description": "for each variant, the `name` of its file and its `sha256`",
 }
+_IS_ASSET_ID = _text(f"an identifier like {ASSET_PREFIX}-S01, for asset stories only", rf"{ASSET_PREFIX}-.*")
 
 # `approved_*` and `started_rules` are the fingerprints recorded by the library.
-_OPTIONAL: dict[str, dict[str, _Check]] = {
-    PRD: {"approved_body": _text},
-    FUNCTIONAL: {"approved_body": _text, "approved_needs": _fingerprints},
-    TECHNICAL: {"approved_body": _text},
-    ART_DIRECTION: {"approved_body": _text, "approved_references": _named_fingerprints},
-    ASSETS: {
-        "approved_body": _text,
-        "approved_needs": _fingerprints,
-        "approved_rules": _fingerprints,
+SCHEMAS = {
+    PRD: _schema(_STATUS, {"approved_body": _TEXT}),
+    FUNCTIONAL: _schema(
+        {"domain": _DOMAIN, "prefix": _PREFIX, **_STATUS},
+        {"approved_body": _TEXT, "approved_needs": _fingerprints()},
+    ),
+    TECHNICAL: _schema(_STATUS, {"approved_body": _TEXT}),
+    ART_DIRECTION: _schema(_STATUS, {"approved_body": _TEXT, "approved_references": _fingerprints(".*")}),
+    ASSETS: _schema(
+        _STATUS,
+        {"approved_body": _TEXT, "approved_needs": _fingerprints(), "approved_rules": _fingerprints()},
+    ),
+    STORY: {
+        **_schema(
+            {
+                "id": _STORY_ID,
+                "title": _LINE,
+                "kind": _one_of(FEATURE_STORY, TECHNICAL_STORY, ASSET_STORY),
+                "status": _one_of(TODO, IN_PROGRESS, FAILED, DONE),
+            },
+            {
+                **dict.fromkeys(("covers", "removes", "depends_on", "uses"), _LINKS),
+                "touches": _list_of({"type": "string", "minLength": 1}, "a list of names"),
+                "started_rules": _fingerprints(),
+                "last_failure": _TEXT,
+            },
+        ),
+        "if": {"properties": {"kind": {"const": ASSET_STORY}}},
+        "then": {"properties": {"id": _IS_ASSET_ID}},
+        "else": {"properties": {"id": {"not": _IS_ASSET_ID, "description": _IS_ASSET_ID["description"]}}},
     },
-    BACKLOG: {
-        "covers": _identifiers,
-        "removes": _identifiers,
-        "depends_on": _identifiers,
-        "touches": _texts,
-        "uses": _identifiers,
-        "started_rules": _fingerprints,
-        "last_failure": _text,
-    },
-    RECORD: {"tool": _title, "model": _title, "seed": _seed},
+    RECORD: _schema(
+        {
+            "id": _text("an asset identifier, like ART-12", rf"(?!.*-S){ASSET_PREFIX}-.*"),
+            "story": _STORY_ID,
+            "files": _FILES,
+            "properties": {"type": "object", "description": "a specification"},
+            "spec": _TEXT,  # the fingerprint of the asset
+            "direction": _TEXT,
+            "origin": _one_of("generated", "made", "licensed"),
+            "license": _LINE,
+        },
+        {
+            "tool": _LINE,
+            "model": _LINE,
+            "seed": {"type": ["integer", "string"], "description": "a number or a text"},
+        },
+    ),
 }
 
 
-def header_faults(kind: str, data: dict) -> list[tuple[str, str, str]]:
-    """Every fault of a header, as (key, problem code, message)."""
-    required, optional = _REQUIRED[kind], _OPTIONAL[kind]
-    faults = [
-        (key, "malformed-header", f"the header has no `{key}`")
-        for key in required
-        if key not in data
+# -- reading and writing -------------------------------------------------------
+def read_header(text: str, kind: str, file: str) -> tuple[dict, str, int]:
+    """Return the header, the body and the line number of the first body line."""
+
+    def malformed(message: str, line: int = 1) -> DocumentFormatError:
+        return DocumentFormatError([CheckProblem(ERROR, "malformed-header", None, file, line, message)])
+
+    lines = text.split("\n")
+    end = next((i for i, line in enumerate(lines) if i and line.rstrip() == _FENCE), None)
+    if lines[0].rstrip() != _FENCE or end is None:
+        raise malformed("the file must start with a `---` YAML header")
+    try:
+        header = yaml.safe_load("\n".join(lines[1:end]))
+    # PyYAML lets ValueError (impossible dates) and RecursionError (deep nesting) escape.
+    except (yaml.YAMLError, ValueError, RecursionError) as e:
+        mark = getattr(e, "problem_mark", None)
+        reason = getattr(e, "problem", None) or e
+        raise malformed(f"invalid YAML header: {reason}", mark.line + 2 if mark else 1) from e
+    if not isinstance(header, dict) or not all(isinstance(key, str) for key in header):
+        raise malformed("the header must be a list of `key: value` lines")
+    if problems := header_problems(header, kind, file):
+        raise DocumentFormatError(problems)
+    return header, "\n".join(lines[end + 1:]), end + 2
+
+
+def header_problems(header: dict, kind: str, file: str) -> list[CheckProblem]:
+    messages: dict[str, str] = {}  # one for each key
+    for error in jsonschema.Draft202012Validator(SCHEMAS[kind]).iter_errors(header):
+        if error.path:
+            key = str(error.path[0])
+            schema = error.schema if len(error.path) == 1 else SCHEMAS[kind]["properties"][key]
+            expected = schema.get("description") or SCHEMAS[kind]["properties"][key]["description"]
+            messages.setdefault(key, f"invalid `{key}` {short_repr(header[key])}, expected {expected}")
+        else:  # a missing or an unknown key
+            messages.setdefault(error.message, f"the header is wrong: {error.message}")
+    return [
+        CheckProblem(
+            ERROR, "unknown-status" if key == "status" else "malformed-header", None, file, 1, message
+        )
+        for key, message in messages.items()
     ]
-    for key, value in data.items():
-        check = required.get(key) or optional.get(key)
-        if check is None:
-            faults.append((key, "malformed-header", f"unknown header key {key!r}"))
-        elif expected := check(value):
-            code = "unknown-status" if key == "status" else "malformed-header"
-            faults.append((key, code, f"invalid `{key}` {short_repr(value)}, expected {expected}"))
-    if kind == BACKLOG and not {"id", "kind"} & {key for key, _, _ in faults}:
-        if message := _misnumbered(data["id"], data["kind"]):
-            faults.append(("id", "malformed-header", message))
-    return faults
 
 
-def _misnumbered(identifier: str, kind: str) -> str | None:
-    if (prefix_of(identifier) == ASSET_PREFIX) == (kind == ASSET_STORY):
-        return None
-    if kind == ASSET_STORY:
-        return f"an asset story is numbered {ASSET_PREFIX}-SNN, not {identifier}"
-    return f"{identifier}: the prefix {ASSET_PREFIX} is reserved for stories of the kind {ASSET_STORY}"
+def render_header(header: dict) -> str:
+    """The header block, ready to be followed by a body."""
+    out = [_FENCE + "\n"]
+    for key, value in header.items():
+        out.append(
+            yaml.safe_dump(
+                {key: value},
+                # None: keep `key:` on its own line but write its value as [a, b].
+                default_flow_style=None if isinstance(value, (list, dict)) else False,
+                allow_unicode=True,
+                sort_keys=False,
+                width=float("inf"),
+            )
+        )
+    out.append(_FENCE + "\n")
+    return "".join(out)

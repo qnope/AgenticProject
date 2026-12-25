@@ -5,7 +5,7 @@ import pytest
 from media import font, glb, jpeg, mp3, ogg, png, png_chunk, svg, wav, webp, woff2
 
 from agentic_project.formats import MediaError, measure
-from agentic_project.verification import faults
+from agentic_project.specification import file_faults
 
 VALID = {
     "png": png(), "jpg": jpeg(), "webp": webp(), "svg": svg(), "wav": wav(), "ogg": ogg(),
@@ -181,7 +181,7 @@ def test_announced_sizes_are_not_trusted():
     ],
 )
 def test_faults(spec, data, words):
-    found = faults(spec, data)
+    found = file_faults(spec, data)
     assert len(found) == len(words) and all(w in f for w, f in zip(words, found))
 
 

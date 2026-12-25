@@ -3,7 +3,8 @@ import json
 
 import pytest
 from art import DICE, DIRECTION, PAWN, asset_story, deliver, make, with_assets
-from chain import with_docs
+from art import write_direction
+from chain import change, finish, new_story, with_docs
 from media import png, wav
 
 from agentic_project import AssetRejectedError, WorkflowError
@@ -20,16 +21,12 @@ def manifest(p):
     return json.loads((p.path / "assets" / "manifeste.json").read_text("utf-8"))
 
 
-def finish(story):
-    story.start()
-    story.mark_as_done()
-
 
 def finished():
     """A pawn and the sound of a die, accepted and used by finished stories."""
     p = with_assets()
-    finish(p.create_story("proprietes", "Acheter", "", ["PROP-01"], uses=["ART-01"]))
-    finish(p.create_story("proprietes", "Loyer", "", ["PROP-04"], uses=["ART-02"]))
+    finish(new_story(p, "proprietes", "Acheter", "", ["PROP-01"], uses=["ART-01"]))
+    finish(new_story(p, "proprietes", "Loyer", "", ["PROP-04"], uses=["ART-02"]))
     make(p, "ART-01", PAWNS)
     make(p, "ART-02", wav())
     assert p.check() == []
@@ -38,8 +35,8 @@ def finished():
 
 def test_1_without_art():
     p = with_docs()
-    finish(p.create_story("proprietes", "Acheter", "", ["PROP-01"]))
-    p.create_story("proprietes", "Loyer", "", ["PROP-04"])
+    finish(new_story(p, "proprietes", "Acheter", "", ["PROP-01"]))
+    new_story(p, "proprietes", "Loyer", "", ["PROP-04"])
     assert p.check() == [] and p.check("art") == []
     p.write_matrix()
     # Written in full: the bytes that the library gave before the branch existed.
@@ -93,8 +90,8 @@ def test_1_without_art():
 def test_2_whole_chain(tmp_path):
     p = with_assets()
     app = tmp_path / "app"
-    feature = p.create_story("proprietes", "Plateau", "", ["PROP-01", "PROP-04"], uses=["ART-01", "ART-02"])
-    pawns, dice = (p.create_story("artistique", "x", "", [a], kind="asset") for a in ("ART-01", "ART-02"))
+    feature = new_story(p, "proprietes", "Plateau", "", ["PROP-01", "PROP-04"], uses=["ART-01", "ART-02"])
+    pawns, dice = (new_story(p, "artistique", "x", "", [a], kind="asset") for a in ("ART-01", "ART-02"))
     p.export_assets(app)
     finish(feature)
     before = feature.path.read_bytes()
@@ -129,15 +126,14 @@ def test_3_refused_delivery():
         deliver(p, "ART-01", {"rouge": png(16, 16)})
     assert e.value.reasons == ["rouge: size is 16x16, expected 64x16", "bleu: this variant is missing"]
     story.fail("Livraison refusée")
-    assert manifest(p) == before and p.asset("ART-01").files["rouge"].read_bytes() == PAWNS["rouge"]
+    assert manifest(p) == before and p.asset_files("ART-01")["rouge"].read_bytes() == PAWNS["rouge"]
 
 
 def test_4_modified_specification():
     p = finished()
     old = p.story("ART-S01")
     before = old.path.read_bytes()
-    p.asset_docs[0].update({"ART-01": {"spec": {**PAWN["spec"], "size": "128x32"}}})
-    p.asset_docs[0].approve()
+    change(p, "ART-01", spec={**PAWN["spec"], "size": "128x32"})
     assert codes(p) == [("error", "stale-asset", "ART-01")]
     assert manifest(p)["ART-01"]["size"] == [64, 16]
     new = asset_story(p)
@@ -153,9 +149,9 @@ def test_4_modified_specification():
 
 def test_5_modified_direction():
     p = finished()
-    p.write_art_direction({**DIRECTION, "Interdits": ["Texte dans les images"]}).approve()
+    write_direction(p, {**DIRECTION, "Interdits": ["Texte dans les images"]}).approve()
     assert codes(p) == [("warning", "outdated-direction", "ART-01"), ("warning", "outdated-direction", "ART-02")]
-    p.asset("ART-01").confirm_direction()
+    p.confirm_direction("ART-01")
     assert codes(p) == [("warning", "outdated-direction", "ART-02")]
     story = asset_story(p, ["ART-02"])
     assert p.check() == []
@@ -181,18 +177,17 @@ def test_6_replaced_reference():
 
 def test_7_removal():
     p = finished()
-    p.asset_docs[0].update({"ART-02": {"status": "obsolete"}})
-    p.asset_docs[0].approve()
+    change(p, "ART-02", status="obsolete")
     assert codes(p) == [("error", "asset-not-removed", "ART-02")]
     assert manifest(p)["ART-02"]["files"] == {"default": "ART-02/default.wav"}
-    removal = p.create_story("proprietes", "Retirer le son", "", removes=["ART-02"])
+    removal = new_story(p, "proprietes", "Retirer le son", "", removes=["ART-02"])
     assert DICE["text"] in removal.context()
     assert p.check() == [] and "ART-02" in manifest(p)
     finish(removal)
     assert p.check() == [] and "ART-02" not in manifest(p)
 
 
-@pytest.mark.parametrize("function", ["storage.os.replace", "acceptance.clear", "stories.UserStory._write"])
+@pytest.mark.parametrize("function", ["storage.os.replace", "assets.clear_pending", "stories.StoryDoc._save_header"])
 def test_8_interruption(monkeypatch, function):
     p = finished()
     story = asset_story(p, ["ART-01", "ART-02"])
@@ -205,5 +200,5 @@ def test_8_interruption(monkeypatch, function):
             story.mark_as_done()
     story.mark_as_done()
     assert story.is_done and p.check() == []
-    assert p.asset("ART-02").files["default"].read_bytes() == wav(0.7)
-    assert p.asset("ART-01").pending_files == p.asset("ART-02").pending_files == {}
+    assert p.asset_files("ART-02")["default"].read_bytes() == wav(0.7)
+    assert p.pending_files("ART-01") == p.pending_files("ART-02") == {}

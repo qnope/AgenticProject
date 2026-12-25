@@ -1,5 +1,7 @@
 """Helpers to build a small artistic branch in tests."""
-from chain import with_docs
+from chain import new_story, put, with_docs
+
+from agentic_project import AssetDoc, markdown
 
 DIRECTION = {"Ambiance": "Jouet en bois, chaleureux.", "Palette": ["rouge #c0392b", "bleu #2980b9"]}
 PAWN = {
@@ -15,22 +17,27 @@ DICE = {
 }
 
 
+def write_direction(project, sections):
+    body = "# Direction artistique\n\n" + markdown.render(sections)
+    return put(project, "artistique/direction.md", body)
+
+
 def with_direction():
     project = with_docs()
-    project.write_art_direction(DIRECTION).approve()
+    write_direction(project, DIRECTION).approve()
     return project
 
 
 def with_assets(assets=(PAWN, DICE)):
     """ART-01, an image in two variants, and ART-02, a sound."""
     project = with_direction()
-    project.write_asset_doc("plateau", list(assets)).approve()
+    project.write(AssetDoc(name="plateau", assets=list(assets))).approve()
     return project
 
 
 def asset_story(project, covers=("ART-01",), **kw):
     """An asset story, started."""
-    story = project.create_story("artistique", "Assets", "Les faire.", covers, kind="asset", **kw)
+    story = new_story(project, "artistique", "Assets", "Les faire.", covers, kind="asset", **kw)
     story.start()
     return story
 

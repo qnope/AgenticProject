@@ -2,10 +2,10 @@ import json
 
 import pytest
 from art import DICE, PAWN, deliver, make, with_assets, with_direction
-from chain import replace, with_docs
+from chain import add, change, new_story, replace, with_docs
 from media import png, wav
 
-from agentic_project import DocumentFormatError, WorkflowError
+from agentic_project import AssetDoc, DocumentFormatError, Element, WorkflowError
 from agentic_project.formats import measure
 from agentic_project.placeholders import placeholder
 
@@ -21,10 +21,6 @@ def served(p, identifier, variant="default"):
     """What the application loads."""
     return (p.path / "assets" / manifest(p)[identifier]["files"][variant]).read_bytes()
 
-
-def change(p, identifier, **values):
-    p.asset_docs[0].update({identifier: values})
-    p.asset_docs[0].approve()
 
 
 def tree(base):
@@ -68,7 +64,7 @@ def test_nothing_is_written_without_art():
 def test_manifest_before_and_after_the_acceptance():
     p = with_assets()
     font = {"text": "Police.", "sources": ["PRD-03"], "spec": {"type": "font", "format": "ttf"}}
-    p.asset_docs[0].update([font])
+    add(p, AssetDoc, Element(**font))
     first = manifest(p)
     assert first == {
         "ART-01": {
@@ -96,14 +92,14 @@ def test_manifest_before_and_after_the_acceptance():
 
 def test_loop_is_passed_on():
     p = with_direction()
-    p.write_asset_doc("sons", [{**DICE, "spec": {**DICE["spec"], "type": "music", "loop": True}}])
+    p.write(AssetDoc(name="sons", assets=[{**DICE, "spec": {**DICE["spec"], "type": "music", "loop": True}}]))
     assert manifest(p)["ART-01"]["loop"] is True
 
 
 def test_pending_files_are_never_served():
     p = with_assets()
     make(p, "ART-02", wav(0.3))
-    story = p.create_story("artistique", "Dé", "", ["ART-02"], kind="asset")
+    story = new_story(p, "artistique", "Dé", "", ["ART-02"], kind="asset")
     story.start()
     deliver(p, "ART-02", wav(0.4))
     assert served(p, "ART-02") == wav(0.3)
@@ -133,13 +129,13 @@ def test_a_new_variant_gets_a_placeholder_like_the_others():
 
 def test_obsolete_assets_stay_while_the_code_uses_them():
     p = with_assets()
-    user = p.create_story("proprietes", "Plateau", "", ["PROP-01"], uses=["ART-01"])
+    user = new_story(p, "proprietes", "Plateau", "", ["PROP-01"], uses=["ART-01"])
     user.start()
     user.mark_as_done()
     change(p, "ART-01", status="obsolete")
     change(p, "ART-02", status="obsolete")
     assert list(manifest(p)) == ["ART-01"]
-    removal = p.create_story("proprietes", "Retirer", "", removes=["ART-01"])
+    removal = new_story(p, "proprietes", "Retirer", "", removes=["ART-01"])
     assert list(manifest(p)) == ["ART-01"]  # the code still asks for it
     removal.start()
     removal.mark_as_done()
@@ -207,7 +203,7 @@ def test_export_refuses_the_project_itself_and_altered_files(tmp_path):
     with pytest.raises(ValueError, match="outside"):
         p.export_assets(p.path / "assets")
     make(p, "ART-02", wav())
-    p.asset("ART-02").files["default"].write_bytes(b"x")
+    p.asset_files("ART-02")["default"].write_bytes(b"x")
     with pytest.raises(WorkflowError, match="ART-02/default.wav"):
         p.export_assets(tmp_path / "app")
     assert not (tmp_path / "app").exists()

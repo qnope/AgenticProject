@@ -7,9 +7,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from chain import with_docs
+from chain import add, new_story, with_docs, write_prd
 
-from agentic_project import WorkflowError, create_or_get_project
+from agentic_project import Element, PrdDoc, WorkflowError, create_or_get_project
 
 WORKERS = 8
 
@@ -26,9 +26,13 @@ def together(*actions):
         return [f.result(timeout=60) for f in [pool.submit(run, a) for a in actions]]
 
 
+def add_needs(project, *texts):
+    return add(project, PrdDoc, *map(Element, texts))
+
+
 def with_empty_prd(name):
     project = create_or_get_project(name)
-    project.write_prd([])
+    write_prd(project, "")
     return project
 
 
@@ -44,8 +48,8 @@ def test_project_created_by_several_threads():
         project = create_or_get_project("P")  # creation itself is a race
         with project.lock():
             if project.prd is None:
-                project.write_prd([])
-        return project.prd.update([f"by {threading.get_ident()}"])
+                write_prd(project, "")
+        return add_needs(project, f"by {threading.get_ident()}")
 
     created = sorted(i for ids in together(*[work] * WORKERS) for i in ids)
     p = create_or_get_project("P")
@@ -57,7 +61,7 @@ def test_stories_created_by_threads_have_distinct_identifiers():
     p = with_docs()
 
     def work():
-        return [p.create_story("proprietes", "x", "", ["PROP-01"]).id for _ in range(4)]
+        return [new_story(p, "proprietes", "x", "", ["PROP-01"]).id for _ in range(4)]
 
     created = [i for done in together(*[work] * WORKERS) for i in done]
     assert len(set(created)) == 4 * WORKERS == len(p.stories)
@@ -66,7 +70,7 @@ def test_stories_created_by_threads_have_distinct_identifiers():
 def test_only_one_thread_starts_a_story():
     p = with_docs()
     for _ in range(5):
-        story = p.create_story("proprietes", "x", "", ["PROP-01"])
+        story = new_story(p, "proprietes", "x", "", ["PROP-01"])
 
         def start(story=story):
             try:
@@ -80,7 +84,7 @@ def test_only_one_thread_starts_a_story():
 
 def test_reading_while_stories_are_archived():
     p = with_docs()
-    stories = [p.create_story("proprietes", "x", "", ["PROP-01"]) for _ in range(20)]
+    stories = [new_story(p, "proprietes", "x", "", ["PROP-01"]) for _ in range(20)]
     for story in stories:
         story.start()
         story.mark_as_done()
@@ -100,22 +104,21 @@ def test_reading_while_stories_are_archived():
 
 def test_lock_groups_several_calls():
     p = create_or_get_project("P")
-    p.write_prd("# Besoins\n")
+    write_prd(p, "# Besoins\n")
 
     def add_need():
         for _ in range(3):
             with p.lock():
                 line = f"- **{p.next_id('PRD')}** [active]: Un besoin.\n"
-                p.write_prd(p.prd.body + line)
+                write_prd(p, p.prd.body + line)
 
     together(*[add_need] * WORKERS)
     assert len(p.needs) == 3 * WORKERS and p.check("prd") == []
 
 
 def test_needs_added_by_threads_are_all_kept():
-    p = create_or_get_project("P")
-    p.write_prd([])
-    added = together(*[lambda n=n: p.prd.update([f"a{n}", f"b{n}"]) for n in range(WORKERS)])
+    p = with_empty_prd("P")
+    added = together(*[lambda n=n: add_needs(p, f"a{n}", f"b{n}") for n in range(WORKERS)])
     assert sorted(i for ids in added for i in ids) == [n.id for n in p.needs]
     assert len(p.needs) == 2 * WORKERS
 
@@ -124,9 +127,9 @@ def test_lock_is_released_after_an_error_and_can_be_nested():
     p = with_empty_prd("P")
     with pytest.raises(RuntimeError):
         with p.lock(), create_or_get_project("P").lock():
-            p.prd.update(["a"])
+            add_needs(p, "a")
             raise RuntimeError
-    together(lambda: p.prd.update(["b"]))
+    together(lambda: add_needs(p, "b"))
     assert len(p.needs) == 2
 
 
@@ -134,8 +137,8 @@ def test_a_locked_project_makes_only_its_own_users_wait():
     p, other = with_empty_prd("P"), with_empty_prd("Q")
     with ThreadPoolExecutor(2) as pool:
         with p.lock():
-            pool.submit(other.prd.update, ["free"]).result(timeout=30)
-            waiting = pool.submit(p.prd.update, ["waits"])
+            pool.submit(add_needs, other, "free").result(timeout=30)
+            waiting = pool.submit(add_needs, p, "waits")
             time.sleep(0.2)
             assert not waiting.done()
         waiting.result(timeout=30)
@@ -153,11 +156,12 @@ def test_locking_leaves_no_file_behind(root):
 def test_processes_do_not_overwrite_each_other():
     p = with_docs()
     code = (
-        "from agentic_project import create_or_get_project\n"
+        "from agentic_project import StoryDoc, create_or_get_project\n"
         "p = create_or_get_project('monopoly')\n"
         "input()\n"
         "for n in range(8):\n"
-        "    p.create_story('proprietes', 'x', '', ['PROP-01'])\n"
+        "    p.write(StoryDoc(\n"
+        "        domain='proprietes', title='x', sentence='y', criteria=['z'], covers=['PROP-01']))\n"
     )
     workers = [python(code) for _ in range(4)]
     for worker in workers:
@@ -179,7 +183,7 @@ def test_lock_of_a_killed_process_is_released():
     )
     assert holder.stdout.readline() == "held\n"
     with ThreadPoolExecutor(1) as pool:
-        waiting = pool.submit(p.prd.update, ["after"])
+        waiting = pool.submit(add_needs, p, "after")
         time.sleep(0.2)
         blocked = not waiting.done()
         holder.kill()
@@ -196,13 +200,13 @@ def test_forked_child_does_not_inherit_the_lock():
         pid = os.fork()
         if pid == 0:  # the child must wait for its parent, then get its turn
             try:
-                p.prd.update(["child"])
+                add_needs(p, "child")
                 os._exit(0)
             finally:
                 os._exit(1)
         time.sleep(0.3)
         assert p.needs == []
-        p.prd.update(["parent"])
+        add_needs(p, "parent")
     deadline = time.monotonic() + 30
     while (status := os.waitpid(pid, os.WNOHANG))[0] == 0 and time.monotonic() < deadline:
         time.sleep(0.02)

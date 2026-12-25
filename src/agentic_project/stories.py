@@ -1,136 +1,76 @@
-"""User stories: lookup, life cycle and archive."""
+"""User stories: their contents and their life cycle."""
 from __future__ import annotations
 
 import os
-from pathlib import Path
+import re
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from . import acceptance, front_matter
+from . import assets
 from .context import story_context
-from .errors import DocumentFormatError, UnknownIdentifierError, WorkflowError
-from .headers import ASSET_STORY, BACKLOG, DONE, FAILED, IN_PROGRESS, TODO
-from .identifiers import ASSET_PREFIX, STORY, kind_of, prefix_of, sort_key
-from .layout import (
-    ARCHIVE_DIR,
-    ART_DOMAIN,
-    BACKLOG_DIR,
-    TECHNICAL_DOMAIN,
-    TECHNICAL_PREFIX,
-    markdown_name,
-)
+from .documents import Document, optional, section
+from .errors import WorkflowError
+from .headers import ASSET_STORY, DONE, FAILED, FEATURE_STORY, IN_PROGRESS, STORY, TODO
+from .layout import ARCHIVE_DIR, BACKLOG_DIR, markdown_name
 from .locking import locked
-from .objects import StoryDoc
-from .snapshot import ParsedFile, Snapshot, parse_file, require_valid
-from .storage import read_text, write_atomic
-from .story_links import check_links, covered_elements
+from .markdown import Content
+from .workflow import check_links
 
 if TYPE_CHECKING:
-    from .project import Project
+    from .snapshot import Snapshot
 
 
-class UserStory:
-    """A view on one story, found by its identifier wherever its file is."""
+@dataclass(kw_only=True)
+class StoryDoc(Document):
+    """A user story."""
 
-    def __init__(self, project: Project, identifier: str) -> None:
-        self._project = project
-        self._id = identifier
+    KIND = STORY
+    PATTERN = f"{BACKLOG_DIR}/**/*.md"
+    HEADER = ("id", "title", "kind", "status", "covers", "removes", "depends_on", "touches", "uses")
 
-    # -- reading -----------------------------------------------------------
-    @locked
-    def _parsed(self) -> ParsedFile:
-        root = self._project.path
-        named = [p for p in (root / BACKLOG_DIR).rglob(f"{self._id}.md") if p.is_file()]
-        if len(named) == 1:
-            parsed = parse_file(root, named[0], BACKLOG)
-            require_valid([parsed])
-            if parsed.header["id"] == self._id:
-                return parsed
-        # The file was renamed, copied or deleted: look at every header.
-        found = story_files(Snapshot(root)).get(self._id)
-        if found is None:
-            raise UnknownIdentifierError(f"No story {self._id}")
-        return found
+    title: str = field()
+    sentence: str = section("")  # "En tant que ..., je veux ..., pour ..."
+    criteria: list[str] = section("Critères d'acceptation")  # each testable, error cases included
+    notes: Content | None = optional("Notes techniques")  # data, functions, endpoints concerned
+    out_of_scope: Content | None = optional("Hors périmètre")  # what is left to another story
+    kind: str = FEATURE_STORY  # or "technical", or "asset"
+    covers: list[str] = field(default_factory=list)  # rules implemented, or assets made
+    removes: list[str] = field(default_factory=list)  # obsolete rules and assets to remove from the code
+    depends_on: list[str] = field(default_factory=list)  # stories
+    touches: list[str] = field(default_factory=list)  # technical documents concerned
+    uses: list[str] = field(default_factory=list)  # assets that the code shows or plays
+    # Needed to create the story. Read back from its folder, None once it is archived.
+    domain: str | None = field(default=None, compare=False)
+    id: str | None = None  # None: given when the project creates the story
+    status: str = field(default=TODO, compare=False)
 
-    def _get(self, key: str):
-        return self._parsed().header.get(key)
+    @classmethod
+    def from_markdown(cls, text: str, file: str = "(text)") -> StoryDoc:
+        story = super().from_markdown(text, file)
+        if isinstance(story.criteria, list):
+            story.criteria = [re.sub(r"^\[[ xX]\] ", "", c) for c in story.criteria]
+        return story
 
-    @property
-    def id(self) -> str:
-        return self._id
+    def to_body(self) -> str:
+        if not isinstance(self.criteria, (list, tuple)):
+            return super().to_body()
+        boxes = [f"[ ] {criterion}" for criterion in self.criteria]
+        return Document.to_body(replace(self, criteria=boxes))
 
-    @property
-    def path(self) -> Path:
-        return self._parsed().path
+    def header(self) -> dict:
+        header = super().header()
+        if not self.uses:  # most projects have no assets
+            del header["uses"]
+        return header
 
-    @property
-    @locked
-    def domain(self) -> str:
-        """Known from the identifier's prefix, so that it survives archiving."""
-        prefix = prefix_of(self._id)
-        if prefix == TECHNICAL_PREFIX:
-            return TECHNICAL_DOMAIN
-        if prefix == ASSET_PREFIX:
-            return ART_DOMAIN
-        for doc in Snapshot(self._project.path).functional:
-            if doc.header and doc.header["prefix"] == prefix:
-                return doc.header["domain"]
-        return self.path.parent.name
+    def _location(self) -> str:
+        return f"{BACKLOG_DIR}/{self.domain}/{markdown_name(self.id)}"
 
-    @property
-    def title(self) -> str:
-        return self._get("title")
+    def _read_location(self) -> None:
+        self.domain = None if self.is_archived else self.path.parent.name
 
-    @property
-    def kind(self) -> str:
-        """`feature`, `technical` or `asset`."""
-        return self._get("kind")
-
-    @property
-    def status(self) -> str:
-        """`todo`, `in_progress`, `failed` or `done`."""
-        return self._get("status")
-
-    @property
-    def covers(self) -> list[str]:
-        """Rules this story implements, or assets it makes."""
-        return self._get("covers") or []
-
-    @property
-    def removes(self) -> list[str]:
-        """Obsolete rules and assets that this story removes from the code."""
-        return self._get("removes") or []
-
-    @property
-    def uses(self) -> list[str]:
-        """Assets that the code of this story shows or plays."""
-        return self._get("uses") or []
-
-    @property
-    def depends_on(self) -> list[str]:
-        return self._get("depends_on") or []
-
-    @property
-    def touches(self) -> list[str]:
-        """Technical documents concerned."""
-        return self._get("touches") or []
-
-    @property
-    def last_failure(self) -> str | None:
-        """Reason given to the last `fail()`; forgotten once the story is done."""
-        return self._get("last_failure")
-
-    @property
-    def body(self) -> str:
-        return self._parsed().body
-
-    @property
-    @locked
-    def content(self) -> StoryDoc:
-        """The story as an object, to read it or to change it and `project.write()` it."""
-        parsed = self._parsed()
-        content = StoryDoc.from_markdown(read_text(parsed.path), parsed.file)
-        content.domain = self.domain
-        return content
+    def _is_same_file(self, other: StoryDoc) -> bool:
+        return other.id == self.id  # wherever it is now
 
     @property
     def is_done(self) -> bool:
@@ -138,44 +78,39 @@ class UserStory:
 
     @property
     def is_archived(self) -> bool:
-        return self.path.parent == self._archive_dir
+        return self.path is not None and self.path.parent.name == ARCHIVE_DIR
 
     @property
-    def _archive_dir(self) -> Path:
-        return self._project.path / BACKLOG_DIR / ARCHIVE_DIR
+    def last_failure(self) -> str | None:
+        """Reason given to the last `fail()`; forgotten once the story is done."""
+        return self.recorded.get("last_failure")
 
     @locked
     def context(self) -> str:
         """Markdown for the developer agent: story, functional and technical documents."""
-        return story_context(self._parsed(), Snapshot(self._project.path))
+        return story_context(self, self._refresh())
 
-    # -- life cycle ----------------------------------------------------------
+    # -- life cycle ------------------------------------------------------------
     @locked
     def start(self) -> None:
         """todo -> in_progress, recording the version of the rules or assets concerned."""
-        parsed = self._require(TODO, "start")
-        snapshot = Snapshot(self._project.path)
-        stories = story_files(snapshot)
-        waiting = [d for d in parsed.header.get("depends_on", ()) if not _is_done(stories.get(d))]
-        if waiting:
-            raise WorkflowError(f"Cannot start {self._id}: not done yet: {', '.join(waiting)}")
-        check_links(snapshot, parsed.header)
-        elements = covered_elements(snapshot, parsed.header)
-        started = {i: elements[i].fingerprint for i in parsed.header.get("covers", [])}
-        self._write(parsed, status=IN_PROGRESS, started_rules=started)
+        snapshot = self._leave(TODO)
+        check_links(self, snapshot)
+        if waiting := [d for d in self.depends_on if not snapshot.stories[d].is_done]:
+            raise WorkflowError(f"{self.id} must wait for {', '.join(waiting)}")
+        self._enter(IN_PROGRESS, started_rules=self._fingerprints(snapshot))
 
     @locked
     def fail(self, reason: str) -> None:
         """in_progress -> failed."""
-        if not isinstance(reason, str):
-            raise TypeError("reason must be a string")
-        parsed = self._require(IN_PROGRESS, "fail")
-        self._write(parsed, status=FAILED, last_failure=reason, started_rules=None)
+        self._leave(IN_PROGRESS)
+        self._enter(FAILED, started_rules=None, last_failure=reason)
 
     @locked
     def reset(self) -> None:
         """failed -> todo."""
-        self._write(self._require(FAILED, "reset"), status=TODO)
+        self._leave(FAILED)
+        self._enter(TODO)
 
     @locked
     def mark_as_done(self) -> None:
@@ -184,97 +119,45 @@ class UserStory:
         An asset story needs a pending delivery for each of its assets, which
         replaces the accepted files. Call this again after an interruption.
         """
-        root = self._project.path
-        parsed = self._parsed()
-        is_asset_story = parsed.header["kind"] == ASSET_STORY
-        if is_asset_story and parsed.header["status"] == DONE and acceptance.leftovers(root, parsed):
-            acceptance.clear(root, parsed)
+        if self.kind == ASSET_STORY and self._refresh() and self.is_done:
+            assets.clear_pending(self)
             return
-        parsed = self._require(IN_PROGRESS, "finish")
-        snapshot = Snapshot(self._project.path)
-        check_links(snapshot, parsed.header)
-        elements = covered_elements(snapshot, parsed.header)
-        covers = parsed.header.get("covers", [])
-        started = parsed.header.get("started_rules", {})
-        changed = [i for i in covers if started.get(i) != elements[i].fingerprint]
-        if changed:
+        snapshot = self._leave(IN_PROGRESS)
+        check_links(self, snapshot)
+        started, current = self.recorded.get("started_rules", {}), self._fingerprints(snapshot)
+        if changed := [i for i in self.covers if started.get(i) != current[i]]:
             raise WorkflowError(
-                f"Cannot finish {self._id}: changed since it was started: {', '.join(changed)}. "
+                f"{self.id} cannot be done, changed since it was started: {', '.join(changed)}. "
                 "Call fail(), reset() and start() to work on the current version"
             )
-        if is_asset_story:
-            acceptance.install(snapshot, parsed)
-        self._write(parsed, status=DONE, last_failure=None)
-        if is_asset_story:
-            acceptance.clear(root, parsed)
+        if self.kind == ASSET_STORY:
+            assets.accept(self, snapshot)
+        self._enter(DONE, last_failure=None)
+        if self.kind == ASSET_STORY:
+            assets.clear_pending(self)
 
     @locked
     def archive(self) -> None:
         """Move the file of a done story to the archive, without changing its content."""
-        parsed = self._require(DONE, "archive")
-        target = self._archive_dir / markdown_name(self._id)
-        if parsed.path.parent == self._archive_dir:
-            return
-        if target.exists():
-            raise WorkflowError(f"Cannot archive {self._id}: {target} already exists")
+        self._leave(DONE)
+        target = self._project.path / BACKLOG_DIR / ARCHIVE_DIR / markdown_name(self.id)
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(parsed.path, target)
+        os.replace(self.path, target)
+        self.path, self.domain = target, None
 
-    def _require(self, status: str, action: str) -> ParsedFile:
-        parsed = self._parsed()
-        current = parsed.header["status"]
-        if current != status:
-            raise WorkflowError(f"Cannot {action} {self._id}: it is {current}, not {status}")
-        return parsed
+    def _fingerprints(self, snapshot: Snapshot) -> dict[str, str]:
+        covered = {**snapshot.rules, **snapshot.assets}
+        return {i: covered[i].fingerprint for i in self.covers}
 
-    def _write(self, parsed: ParsedFile, **changes) -> None:
-        header = {k: v for k, v in {**parsed.header, **changes}.items() if v is not None}
-        write_atomic(parsed.path, front_matter.render(header) + parsed.body)
+    def _leave(self, status: str) -> Snapshot:
+        """Check that the story has this status now, whatever this object says."""
+        snapshot = self._refresh()
+        if self.status != status:
+            raise WorkflowError(f"{self.id} is {self.status}, not {status}")
+        return snapshot
 
-    def __eq__(self, other: object) -> bool:
-        return (
-            isinstance(other, UserStory)
-            and other._project == self._project
-            and other._id == self._id
-        )
-
-    def __hash__(self) -> int:
-        return hash((self._project, self._id))
-
-    def __repr__(self) -> str:
-        return f"UserStory({self._id!r})"
-
-
-def _is_done(parsed: ParsedFile | None) -> bool:
-    return parsed is not None and parsed.header["status"] == DONE
-
-
-def story_files(snapshot: Snapshot) -> dict[str, ParsedFile]:
-    """Story files by identifier. Raises if one is malformed or defined twice."""
-    require_valid(snapshot.stories)
-    if duplicates := list(snapshot.duplicates(snapshot.stories)):
-        raise DocumentFormatError(duplicates)
-    files = {f.header["id"]: f for f in snapshot.stories}
-    return dict(sorted(files.items(), key=lambda entry: sort_key(entry[0])))
-
-
-def list_stories(project: Project) -> list[UserStory]:
-    return [UserStory(project, i) for i in story_files(Snapshot(project.path))]
-
-
-def list_available_stories(project: Project) -> list[UserStory]:
-    files = story_files(Snapshot(project.path))
-    return [
-        UserStory(project, i)
-        for i, f in files.items()
-        if f.header["status"] == TODO
-        and all(_is_done(files.get(d)) for d in f.header.get("depends_on", ()))
-    ]
-
-
-def get_story(project: Project, identifier: str) -> UserStory:
-    if kind_of(identifier) != STORY:
-        raise UnknownIdentifierError(f"{identifier!r} is not a story identifier")
-    story = UserStory(project, identifier)
-    story._parsed()  # fail now if it does not exist
-    return story
+    def _enter(self, status: str, **recorded) -> None:
+        self.status = status
+        merged = {**self.recorded, **recorded}
+        self.recorded = {key: value for key, value in merged.items() if value is not None}
+        self._save_header()

@@ -2,10 +2,12 @@ import json
 
 import pytest
 from art import DICE, DIRECTION, PAWN, asset_story, deliver, make, with_assets
-from chain import PRD, PROPRIETES, replace, with_docs, with_prd
+from art import write_direction
+from chain import PRD, PROPRIETES, add, change, finish, new_story, replace
+from chain import with_docs, with_prd, write_functional, write_technical
 from media import png, wav
 
-from agentic_project import acceptance
+from agentic_project import AssetDoc, Element, FunctionalDoc
 from agentic_project.cli import main
 
 PAWNS = {"rouge": png(), "bleu": png()}
@@ -16,16 +18,10 @@ def project():
     p = with_assets()
     make(p, "ART-01", PAWNS)
     make(p, "ART-02", wav())
-    p.create_story("proprietes", "Acheter", "", ["PROP-01"], uses=["ART-01"])
-    p.create_story("proprietes", "Loyer", "", ["PROP-04"], uses=["ART-02"])
+    new_story(p, "proprietes", "Acheter", "", ["PROP-01"], uses=["ART-01"])
+    new_story(p, "proprietes", "Loyer", "", ["PROP-04"], uses=["ART-02"])
     assert p.check() == []
     return p
-
-
-def finish(*stories):
-    for story in stories:
-        story.start()
-        story.mark_as_done()
 
 
 def found(p, stage="all"):
@@ -36,28 +32,23 @@ def codes(p, stage="all"):
     return [(q.code, q.id) for q in p.check(stage)]
 
 
-def change(p, identifier, **values):
-    p.asset_docs[0].update({identifier: values})
-    p.asset_docs[0].approve()
-
-
 INVENTORY = "artistique/inventaire/plateau.md"
 
 
 # -- documents ---------------------------------------------------------------
 def test_missing_documents():
     p = with_prd(PRD + "\n## Intention artistique\n\nJouet en bois.\n")
-    p.write_functional_doc("proprietes", "PROP", PROPRIETES).approve()
-    p.write_technical_doc("donnees", "# D\n").approve()
+    write_functional(p, "proprietes", "PROP", PROPRIETES).approve()
+    write_technical(p, "donnees", "# D\n").approve()
     assert found(p, "functional") == []
     missing = [
         ("error", "missing-document", None, "artistique/direction.md"),
         ("error", "missing-document", None, "artistique/inventaire"),
     ]
     assert found(p, "art") == missing
-    p.write_art_direction(DIRECTION).approve()
+    write_direction(p, DIRECTION).approve()
     assert found(p, "art") == missing[1:]
-    p.write_asset_doc("sons", []).approve()
+    p.write(AssetDoc(name="sons", assets=[])).approve()
     assert found(p, "art") == []
 
 
@@ -70,13 +61,14 @@ def test_branch_is_active_when_its_folder_exists():
 
 def test_malformed_inventory_is_seen_from_the_art_stage():
     p = project()
-    replace(p.asset_docs[0].path, "- format: wav", "- format: flac")
+    path = p.asset_docs[0].path
+    replace(path, "- format: wav", "- format: flac")
     assert codes(p, "functional") == []
-    (problem,) = [q for q in p.check("art") if q.code == "malformed-item"]
-    assert (problem.id, problem.file) == ("ART-02", INVENTORY)
-    lines = p.asset_docs[0].path.read_text("utf-8").split("\n")
-    assert "flac" in lines[problem.line - 1]
-    assert ("unknown-id", "PROP-S02") not in codes(p)
+    (problem,) = p.check("art")
+    assert (problem.code, problem.id, problem.file) == ("malformed-item", "ART-02", INVENTORY)
+    assert "flac" in problem.message
+    assert "**ART-02**" in path.read_text("utf-8").split("\n")[problem.line - 1]
+    assert p.check() == [problem]
 
 
 def test_duplicate_asset():
@@ -96,20 +88,19 @@ def test_outdated_approvals():
     replace(p.asset_docs[0].path, "Dé qui roule", "Dé qui saute")
     assert codes(p, "art") == [("modified-after-approval", None)]
     p.asset_docs[0].approve()
-    p.write_functional_doc("proprietes", "PROP", PROPRIETES.replace("double", "triple")).approve()
+    write_functional(p, "proprietes", "PROP", PROPRIETES.replace("double", "triple")).approve()
     assert found(p, "art") == [("error", "rule-changed", "PROP-04", INVENTORY)]
     p.asset_docs[0].approve()
-    p.prd.update({"PRD-04": "Un joueur paie."})
-    p.prd.approve()
+    change(p, "PRD-04", text="Un joueur paie.")
     p.functional_docs[0].approve()
     assert found(p, "art") == [("error", "need-changed", "PRD-04", INVENTORY)]
 
 
 def test_large_inventory():
     p = with_assets()
-    p.write_asset_doc("autres", [DICE] * 40).approve()
+    p.write(AssetDoc(name="autres", assets=[DICE] * 40)).approve()
     assert codes(p, "art") == []
-    p.asset_docs[0].update([DICE])
+    add(p, AssetDoc, Element(**DICE))
     p.asset_docs[0].approve()
     assert found(p, "art") == [("warning", "large-document", None, "artistique/inventaire/autres.md")]
 
@@ -127,8 +118,8 @@ def test_sources():
 
 def test_obsolete_sources():
     p = project()
-    p.functional_docs[0].update({"PROP-01": {"status": "obsolete"}, "PROP-04": {"status": "obsolete"}})
-    p.functional_docs[0].approve()
+    for rule in ("PROP-01", "PROP-04"):
+        change(p, rule, status="obsolete")
     problems = [q for q in found(p, "art") if q[2] and q[2].startswith("ART")]
     assert problems == [
         ("error", "asset-without-active-source", "ART-02", INVENTORY),
@@ -148,9 +139,9 @@ def test_unchecked_property():
 
 def test_asset_without_story_and_unused():
     p = with_docs()
-    p.write_art_direction(DIRECTION).approve()
-    p.write_asset_doc("plateau", [PAWN]).approve()
-    p.create_story("proprietes", "Tout", "", ["PROP-01", "PROP-04"])
+    write_direction(p, DIRECTION).approve()
+    p.write(AssetDoc(name="plateau", assets=[PAWN])).approve()
+    new_story(p, "proprietes", "Tout", "", ["PROP-01", "PROP-04"])
     assert found(p) == [
         ("error", "asset-without-story", "ART-01", INVENTORY),
         ("warning", "unused-asset", "ART-01", INVENTORY),
@@ -170,7 +161,7 @@ def test_obsolete_asset_still_in_the_code():
     finish(p.story("PROP-S01"))
     change(p, "ART-01", status="obsolete")
     assert found(p) == [("error", "asset-not-removed", "ART-01", INVENTORY)]
-    removal = p.create_story("proprietes", "Retirer", "", removes=["ART-01"])
+    removal = new_story(p, "proprietes", "Retirer", "", removes=["ART-01"])
     assert p.check() == []
     finish(removal)
     assert p.check() == []
@@ -196,10 +187,10 @@ def test_asset_story_links():
     p = project()
     path = asset_story(p, ["ART-01"]).path
     replace(path, "covers: [ART-01]", "covers: [PROP-01]")
-    assert codes(p) == [("asset-story-without-asset", "ART-S03"), ("wrong-link-type", "ART-S03")]
+    assert codes(p) == [("wrong-link-type", "ART-S03")]
     replace(path, "covers: [PROP-01]", "covers: [ART-01]")
     replace(path, "removes: []", "removes: [PROP-01]\nuses: [ART-02]")
-    assert codes(p) == [("asset-story-links", "ART-S03"), ("removes-active-rule", "ART-S03"), ("asset-story-links", "ART-S03")]
+    assert codes(p) == [("asset-story-links", "ART-S03"), ("removes-active-rule", "ART-S03")]
 
 
 def test_other_stories_cannot_make_assets():
@@ -240,7 +231,7 @@ def test_files_of_an_abandoned_asset_can_be_cleaned_up():
     p = project()
     change(p, "ART-02", status="obsolete")
     replace(p.story("PROP-S02").path, "uses: [ART-02]\n", "")
-    p.asset("ART-02").files["default"].unlink()
+    p.asset_files("ART-02")["default"].unlink()
     assert p.check() == []
 
 
@@ -249,17 +240,17 @@ def test_unfinished_acceptance(monkeypatch):
     story = asset_story(p, ["ART-02"])
     deliver(p, "ART-02", wav(0.4))
     with monkeypatch.context() as patch:
-        patch.setattr("agentic_project.stories.UserStory._write", lambda *a, **kw: 1 / 0)
+        patch.setattr("agentic_project.stories.StoryDoc._save_header", lambda *a, **kw: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             story.mark_as_done()
     assert codes(p) == [("unfinished-acceptance", "ART-02")]
     story.mark_as_done()
-    assert p.check() == [] and acceptance.leftovers(p.path, story._parsed()) == []
+    assert p.check() == [] and p.pending_files("ART-02") == {}
 
 
 def test_outdated_direction():
     p = project()
-    p.write_art_direction({**DIRECTION, "Interdits": ["Texte"]}).approve()
+    write_direction(p, {**DIRECTION, "Interdits": ["Texte"]}).approve()
     assert found(p) == [
         ("warning", "outdated-direction", "ART-01", "assets/ART-01/fiche.md"),
         ("warning", "outdated-direction", "ART-02", "assets/ART-02/fiche.md"),
@@ -269,7 +260,7 @@ def test_outdated_direction():
 # -- matrix and impact -------------------------------------------------------
 def test_matrix():
     p = project()
-    p.functional_docs[0].update([{"text": "Une règle sans image.", "sources": ["PRD-03"]}])
+    add(p, FunctionalDoc, Element("Une règle sans image.", sources=["PRD-03"]))
     p.functional_docs[0].approve()
     before = p.matrix()
     assert before["assets"]["ART-01"] == {
@@ -282,7 +273,7 @@ def test_matrix():
 
 def test_matrix_command(capsys):
     p = project()
-    p.functional_docs[0].update([{"text": "Une règle sans image.", "sources": ["PRD-03"]}])
+    add(p, FunctionalDoc, Element("Une règle sans image.", sources=["PRD-03"]))
     p.functional_docs[0].approve()
     assert main(["matrix", "monopoly"]) == 0
     out = capsys.readouterr().out
@@ -295,7 +286,7 @@ def test_matrix_command(capsys):
 
 def test_impact(capsys):
     p = project()
-    p.create_story("proprietes", "En aval", "", ["PROP-01"], depends_on=["PROP-S02"])
+    new_story(p, "proprietes", "En aval", "", ["PROP-01"], depends_on=["PROP-S02"])
     assert p.impact("PRD-04") == {
         "documents": [INVENTORY, "fonctionnel/proprietes.md"],
         "rules": ["PROP-04"],
